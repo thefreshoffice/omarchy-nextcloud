@@ -10,7 +10,8 @@ folder, Nextcloud Activities, settings, and the configured server.
 - Nextcloud Desktop (`nextcloud`)
 - Python 3
 - `busctl` and `gdbus` for the native Settings action
-- `notify-send` for activity notifications
+- `notify-send` for notifications delivered through Omarchy's integrated
+  notification daemon, history, and Do Not Disturb handling
 - Nautilus for file and folder actions
 
 The plugin runs unsandboxed with the current user's permissions. It does not

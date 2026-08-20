@@ -247,7 +247,10 @@ def notify_new_activity(files):
     body = str(changed[0].get("name", "A file changed"))
   else:
     body = f"{len(changed)} files changed; latest: {changed[0].get('name', 'file')}"
-  command_output(["notify-send", "--app-name=Nextcloud", "Nextcloud activity", body], timeout=2)
+  command_output([
+    "notify-send", "--app-name=Nextcloud", "--icon=Nextcloud", "--urgency=normal",
+    "Nextcloud activity", body,
+  ], timeout=2)
 
 
 def main():
