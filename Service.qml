@@ -1,0 +1,181 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import "Model.js" as Model
+
+Item {
+  id: root
+  property var settings: ({})
+  property bool installed: false
+  property bool running: false
+  property bool authenticated: false
+  property bool syncing: false
+  property int _desired: -1
+  property bool refreshing: false
+  property string statusText: "Checking…"
+  property string accountPath: ""
+  property string serverUrl: ""
+  property string displayName: ""
+  property double usedBytes: 0
+  property var files: []
+  property var activities: []
+  property string activityError: ""
+  property string actionStatus: ""
+  property string lastError: ""
+  readonly property string helperPath: Model.filePath(Qt.resolvedUrl("status.py"))
+  readonly property bool active: _desired === -1 ? running : _desired === 1
+  readonly property bool busy: statusProcess.running || controlProcess.running
+  readonly property int refreshIntervalSec: intSetting("refreshIntervalSec", 30, 10, 3600)
+  readonly property bool notificationsEnabled: setting("notificationsEnabled", true) === true
+
+  function setting(name, fallback) {
+    var value = settings ? settings[name] : undefined
+    return value === undefined || value === null ? fallback : value
+  }
+
+  function intSetting(name, fallback, min, max) {
+    var value = parseInt(String(setting(name, fallback)), 10)
+    if (!isFinite(value)) value = fallback
+    return Math.max(min, Math.min(max, value))
+  }
+
+  function refresh() {
+    if (statusProcess.running || helperPath === "") return
+    refreshing = true
+    statusProcess.command = ["python3", helperPath, "20"]
+    if (notificationsEnabled) statusProcess.command.push("--notify")
+    statusProcess.running = true
+  }
+
+  function applyStatus(raw) {
+    var parsed = Model.parseStatus(raw)
+    if (!parsed.ok) { lastError = parsed.lastError || "Could not read Nextcloud status"; return }
+    installed = parsed.installed === true
+    running = parsed.running === true
+    if (_desired !== -1 && running === (_desired === 1)) {
+      _desired = -1
+      actionStatus = ""
+      settleTimer.ticks = 0
+      settleTimer.stop()
+    }
+    authenticated = parsed.authenticated === true
+    syncing = parsed.syncing === true
+    statusText = String(parsed.statusText || "Unavailable")
+    accountPath = String(parsed.accountPath || "")
+    serverUrl = String(parsed.serverUrl || "")
+    displayName = String(parsed.displayName || "")
+    usedBytes = Number(parsed.usedBytes || 0)
+    files = parsed.files || []
+    activities = parsed.activities || []
+    activityError = String(parsed.activityError || "")
+    lastError = ""
+  }
+
+  function openFolder() {
+    if (accountPath) Quickshell.execDetached(["uwsm-app", "--", "nautilus", accountPath])
+  }
+
+  function openClient() {
+    Quickshell.execDetached(running ? ["nextcloud"] : ["uwsm-app", "--", "nextcloud"])
+    delayedRefresh.restart()
+  }
+
+  function openActivities() {
+    if (running) Quickshell.execDetached(["nextcloud"])
+    else startClient()
+    delayedRefresh.restart()
+  }
+
+  function openSettings() {
+    if (running && helperPath) Quickshell.execDetached(["python3", helperPath, "--settings"])
+  }
+
+  function startClient() {
+    runControl(["bash", "-lc", "uwsm-app -- nextcloud --background >/dev/null 2>&1 &"], 1)
+  }
+
+  function stopClient() {
+    runControl(["nextcloud", "--quit"], 0)
+  }
+
+  function toggleRunning() {
+    if (active) stopClient()
+    else startClient()
+  }
+
+  function runControl(command, desired) {
+    if (!installed || controlProcess.running) return
+    _desired = desired
+    actionStatus = desired === 1 ? "Starting Nextcloud…" : "Stopping Nextcloud…"
+    lastError = ""
+    controlProcess.command = command
+    controlProcess.running = true
+  }
+
+  function openServer() {
+    if (serverUrl) Qt.openUrlExternally(serverUrl)
+  }
+
+  function openFile(file) {
+    if (!file || !file.path) return
+    Quickshell.execDetached(["uwsm-app", "--", "nautilus", "--select", fileUri(String(file.path))])
+  }
+
+  function fileUri(path) {
+    var parts = String(path || "").split("/")
+    for (var i = 0; i < parts.length; i++) parts[i] = encodeURIComponent(parts[i])
+    return "file://" + parts.join("/")
+  }
+
+  Timer { interval: root.refreshIntervalSec * 1000; repeat: true; running: true; triggeredOnStart: true; onTriggered: root.refresh() }
+  Timer { id: delayedRefresh; interval: 1500; repeat: false; onTriggered: root.refresh() }
+  Timer {
+    id: settleTimer
+    property int ticks: 0
+    interval: 1000
+    repeat: true
+    running: false
+    onTriggered: {
+      ticks += 1
+      root.refresh()
+      if (ticks >= 8) {
+        ticks = 0
+        running = false
+        root._desired = -1
+        root.actionStatus = ""
+      }
+    }
+  }
+
+  Process {
+    id: statusProcess
+    running: false
+    command: []
+    stdout: StdioCollector { id: statusOut; waitForEnd: true }
+    stderr: StdioCollector { id: statusErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      root.refreshing = false
+      if (exitCode === 0) root.applyStatus(statusOut.text)
+      else root.lastError = String(statusErr.text || statusOut.text || "Could not read Nextcloud status").trim()
+    }
+  }
+
+  Process {
+    id: controlProcess
+    running: false
+    command: []
+    stdout: StdioCollector { id: controlOut; waitForEnd: true }
+    stderr: StdioCollector { id: controlErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        root._desired = -1
+        root.lastError = String(controlErr.text || controlOut.text || "Nextcloud command failed").trim()
+        root.actionStatus = ""
+      } else {
+        settleTimer.ticks = 0
+        settleTimer.restart()
+        delayedRefresh.restart()
+      }
+    }
+  }
+}

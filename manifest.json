@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "id": "slimbook.nextcloud",
+  "name": "Nextcloud",
+  "version": "1.0.0",
+  "author": "Michael de By",
+  "license": "MIT",
+  "description": "Nextcloud Desktop status, activity notifications, quick actions, and recent synced files.",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Nextcloud",
+    "description": "View Nextcloud sync status and open recent files.",
+    "category": "Files",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "refreshIntervalSec": 30,
+      "notificationsEnabled": true
+    },
+    "schema": [
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Refresh interval (seconds)",
+        "min": 10,
+        "max": 3600,
+        "step": 5,
+        "defaultValue": 30
+      },
+      {
+        "key": "notificationsEnabled",
+        "type": "boolean",
+        "label": "Activity notifications",
+        "defaultValue": true,
+        "description": "Notify about newly modified files in the local Nextcloud folder."
+      }
+    ]
+  }
+}

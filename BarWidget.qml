@@ -1,0 +1,92 @@
+import QtQuick
+import Quickshell
+import qs.Commons
+import qs.Ui
+
+BarWidget {
+  id: root
+  moduleName: "slimbook.nextcloud"
+
+  readonly property var service: panelLoader.item ? panelLoader.item.service : null
+  readonly property bool active: service ? service.active : false
+  readonly property bool syncing: service ? service.syncing : false
+  readonly property color iconColor: active
+    ? (bar ? bar.barForeground : Color.foreground)
+    : Qt.darker(bar ? bar.barForeground : Color.foreground, 1.55)
+  readonly property bool opened: panelLoader.item ? panelLoader.item.opened === true : false
+  readonly property bool popoutSwitchClosing: panelLoader.item
+    ? panelLoader.item.popoutSwitchClosing === true
+    : false
+
+  function injectPanel() {
+    var target = panelLoader.item
+    if (!target) return
+    if ("bar" in target) target.bar = root.bar
+    if ("settings" in target) target.settings = root.settings
+    if ("anchorItem" in target) target.anchorItem = button
+    if ("hostWidget" in target) target.hostWidget = root
+  }
+
+  function open() { if (panelLoader.item) panelLoader.item.open() }
+  function close() { if (panelLoader.item) panelLoader.item.close() }
+  function toggle() { if (panelLoader.item) panelLoader.item.toggle() }
+  function closeForPopoutSwitch() {
+    if (panelLoader.item) panelLoader.item.closeForPopoutSwitch()
+  }
+
+  implicitWidth: button.implicitWidth
+  implicitHeight: button.implicitHeight
+
+  onBarChanged: injectPanel()
+  onSettingsChanged: injectPanel()
+
+  Loader {
+    id: panelLoader
+    active: true
+    source: Qt.resolvedUrl("Panel.qml")
+    visible: false
+    onLoaded: {
+      root.injectPanel()
+      Qt.callLater(root.injectPanel)
+    }
+  }
+
+  BarIconButton {
+    id: button
+    anchors.fill: parent
+    bar: root.bar
+    tooltipText: root.service ? root.service.statusText : "Checking Nextcloud…"
+    iconComponent: Component {
+      Item {
+        NextcloudIcon {
+          anchors.centerIn: parent
+          iconSize: Style.space(12)
+          color: root.iconColor
+          opacity: root.active ? 1.0 : 0.6
+        }
+
+        Rectangle {
+          width: Style.space(4)
+          height: width
+          radius: width / 2
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
+          color: Color.accent
+          visible: root.syncing
+
+          SequentialAnimation on opacity {
+            running: root.syncing
+            loops: Animation.Infinite
+            NumberAnimation { to: 0.25; duration: 500 }
+            NumberAnimation { to: 1.0; duration: 500 }
+          }
+        }
+      }
+    }
+    onPressed: function(buttonCode) {
+      if (buttonCode === Qt.RightButton && root.service) root.service.refresh()
+      else if (buttonCode === Qt.MiddleButton && root.service) root.service.openFolder()
+      else root.toggle()
+    }
+  }
+}
