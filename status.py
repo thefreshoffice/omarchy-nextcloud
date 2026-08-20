@@ -226,7 +226,7 @@ def scan_files(root_path, limit):
 
 
 def notify_new_activity(files):
-  state_path = Path.home() / ".local" / "state" / "omarchy" / "slimbook.nextcloud" / "activity.json"
+  state_path = Path.home() / ".local" / "state" / "omarchy" / "thefreshoffice.nextcloud" / "activity.json"
   newest = max((int(row.get("modifiedTs", 0)) for row in files), default=0)
   previous = 0
   try:

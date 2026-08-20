@@ -9,8 +9,8 @@ import "Model.js" as Model
 
 Panel {
   id: root
-  moduleName: "slimbook.nextcloud"
-  ipcTarget: "slimbook.nextcloud.panel"
+  moduleName: "thefreshoffice.nextcloud"
+  ipcTarget: "thefreshoffice.nextcloud.panel"
   manageIpc: false
 
   property var anchorItem: null

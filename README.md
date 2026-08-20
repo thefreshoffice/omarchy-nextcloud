@@ -35,20 +35,20 @@ omarchy plugin add https://github.com/thefreshoffice/omarchy-nextcloud.git --ena
   the system keyring at request time and is never stored by this plugin.
 
 The helper stores only an activity timestamp under
-`~/.local/state/omarchy/slimbook.nextcloud/` to avoid repeating notifications.
+`~/.local/state/omarchy/thefreshoffice.nextcloud/` to avoid repeating notifications.
 
 ## Validate
 
 ```sh
-omarchy plugin validate ~/.config/omarchy/plugins/slimbook.nextcloud
-qmllint -I /usr/share/omarchy/shell ~/.config/omarchy/plugins/slimbook.nextcloud/*.qml
+omarchy plugin validate ~/.config/omarchy/plugins/thefreshoffice.nextcloud
+qmllint -I /usr/share/omarchy/shell ~/.config/omarchy/plugins/thefreshoffice.nextcloud/*.qml
 ```
 
 ## Remove
 
 ```sh
-omarchy plugin remove slimbook.nextcloud
+omarchy plugin remove thefreshoffice.nextcloud
 ```
 
 The optional notification timestamp can then be removed from
-`~/.local/state/omarchy/slimbook.nextcloud/`.
+`~/.local/state/omarchy/thefreshoffice.nextcloud/`.
