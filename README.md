@@ -4,6 +4,8 @@ A Quattro bar widget for the Nextcloud Desktop client. It shows client and
 sync status, recent local activity, storage use, and shortcuts for the local
 folder, Nextcloud Activities, settings, and the configured server.
 
+![Nextcloud panel](preview.png)
+
 ## Requirements
 
 - Omarchy Quattro with the plugin-capable shell
