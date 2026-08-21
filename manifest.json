@@ -2,12 +2,16 @@
   "schemaVersion": 1,
   "id": "thefreshoffice.nextcloud",
   "name": "Nextcloud",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "author": "Michael de By",
   "license": "MIT",
   "description": "Nextcloud Desktop status, activity notifications, quick actions, and recent synced files.",
-  "kinds": ["bar-widget"],
-  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
   "barWidget": {
     "displayName": "Nextcloud",
     "description": "View Nextcloud sync status and open recent files.",

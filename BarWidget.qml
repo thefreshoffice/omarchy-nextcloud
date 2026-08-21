@@ -21,6 +21,12 @@ BarWidget {
     ? panelLoader.item.popoutSwitchClosing === true
     : false
 
+  // Tooltip text renders with Qt's AutoText default, so external strings
+  // must be neutralized the same way Panel.plainStatus does.
+  function plain(value) {
+    return String(value || "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/</g, "‹").replace(/>/g, "›").replace(/&/g, "＆")
+  }
+
   function injectPanel() {
     var target = panelLoader.item
     if (!target) return
@@ -58,7 +64,7 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    tooltipText: root.service ? root.service.statusText : "Checking Nextcloud…"
+    tooltipText: root.service ? root.plain(root.service.statusText) : "Checking Nextcloud…"
     iconComponent: Component {
       Item {
         NextcloudIcon {
