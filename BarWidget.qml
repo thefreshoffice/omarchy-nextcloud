@@ -10,9 +10,12 @@ BarWidget {
   readonly property var service: panelLoader.item ? panelLoader.item.service : null
   readonly property bool active: service ? service.active : false
   readonly property bool syncing: service ? service.syncing : false
-  readonly property color iconColor: active
-    ? (bar ? bar.barForeground : Color.foreground)
-    : Qt.darker(bar ? bar.barForeground : Color.foreground, 1.55)
+  readonly property bool syncError: service ? service.syncError : false
+  readonly property color iconColor: syncError
+    ? (bar ? bar.urgent : Color.urgent)
+    : active
+      ? (bar ? bar.barForeground : Color.foreground)
+      : Qt.darker(bar ? bar.barForeground : Color.foreground, 1.55)
   readonly property bool opened: panelLoader.item ? panelLoader.item.opened === true : false
   readonly property bool popoutSwitchClosing: panelLoader.item
     ? panelLoader.item.popoutSwitchClosing === true
@@ -66,17 +69,19 @@ BarWidget {
         }
 
         Rectangle {
+          id: badge
           width: Style.space(4)
           height: width
           radius: width / 2
           anchors.right: parent.right
           anchors.bottom: parent.bottom
-          color: Color.accent
-          visible: root.syncing
+          color: root.syncError ? (root.bar ? root.bar.urgent : Color.urgent) : Color.accent
+          visible: root.syncing || root.syncError
 
           SequentialAnimation on opacity {
-            running: root.syncing
+            running: root.syncing && !root.syncError
             loops: Animation.Infinite
+            onRunningChanged: if (!running) badge.opacity = 1
             NumberAnimation { to: 0.25; duration: 500 }
             NumberAnimation { to: 1.0; duration: 500 }
           }

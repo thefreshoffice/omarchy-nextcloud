@@ -20,6 +20,8 @@ Panel {
   property int fileIndex: 0
   property int actionIndex: 0
   property int activityIndex: 0
+  property int notificationIndex: 0
+  property int conflictIndex: 0
   property bool cursorActive: false
   property string focusSection: "header"
   property bool _activateByReturn: false
@@ -33,6 +35,22 @@ Panel {
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property color iconColor: cloud.active ? foreground : dim
   readonly property string toggleHint: cloud.active ? "Stop Nextcloud client" : "Start Nextcloud client"
+  readonly property var viewOrder: ["recent", "activities", "notifications"]
+  readonly property var visibleConflicts: cloud.conflicts.slice(0, 3)
+  readonly property double quotaCapacityBytes: {
+    if (!cloud.quotaKnown) return 0
+    if (cloud.quotaTotalBytes > 0) return cloud.quotaTotalBytes
+    if (cloud.quotaFreeBytes > 0) return cloud.quotaUsedBytes + cloud.quotaFreeBytes
+    if (cloud.storageBudgetGb > 0) return cloud.storageBudgetGb * 1000000000.0
+    return 0
+  }
+  readonly property real quotaFraction: quotaCapacityBytes > 0 ? Math.max(0, Math.min(1, cloud.quotaUsedBytes / quotaCapacityBytes)) : 0
+  readonly property string quotaText: {
+    if (!cloud.quotaKnown) return ""
+    var used = Model.formatBytes(cloud.quotaUsedBytes)
+    if (quotaCapacityBytes <= 0) return used + " used · unlimited"
+    return used + " of " + Model.formatBytes(quotaCapacityBytes) + " (" + Math.round(quotaFraction * 100) + "%)"
+  }
 
   function plainStatus(value) {
     return String(value || "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/</g, "‹").replace(/>/g, "›").replace(/&/g, "＆")
@@ -41,8 +59,7 @@ Panel {
   function open() {
     root.controller.show()
     cloud.refresh()
-    if (root.activityView === "recent") cloud.refreshFiles(false, false)
-    if (root.activityView === "activities") cloud.refreshActivities(false)
+    refreshView(root.activityView)
   }
 
   function close() {
@@ -65,6 +82,7 @@ Panel {
   function refreshVisible() {
     cloud.refresh()
     if (root.activityView === "activities") cloud.refreshActivities(true)
+    else if (root.activityView === "notifications") cloud.refreshNotifications(true)
     else cloud.refreshFiles(true, false)
   }
 
@@ -88,17 +106,22 @@ Panel {
   }
 
   function listCount() {
-    return activityView === "recent" ? cloud.files.length : cloud.activities.length
+    if (activityView === "recent") return cloud.files.length
+    if (activityView === "activities") return cloud.activities.length
+    return cloud.notifications.length
   }
 
   function listIndex() {
-    return activityView === "recent" ? fileIndex : activityIndex
+    if (activityView === "recent") return fileIndex
+    if (activityView === "activities") return activityIndex
+    return notificationIndex
   }
 
   function setListIndex(value) {
     var index = Math.max(0, Math.min(listCount() - 1, value))
     if (activityView === "recent") fileIndex = index
-    else activityIndex = index
+    else if (activityView === "activities") activityIndex = index
+    else notificationIndex = index
     scrollCursorIntoView()
   }
 
@@ -114,6 +137,19 @@ Panel {
     focusSection = "list"
     activityIndex = Math.max(0, Math.min(cloud.activities.length - 1, index))
     scrollCursorIntoView()
+  }
+
+  function selectNotification(index) {
+    cursorActive = true
+    focusSection = "list"
+    notificationIndex = Math.max(0, Math.min(cloud.notifications.length - 1, index))
+    scrollCursorIntoView()
+  }
+
+  function selectConflict(index) {
+    cursorActive = true
+    focusSection = "conflicts"
+    conflictIndex = Math.max(0, Math.min(visibleConflicts.length - 1, index))
   }
 
   function selectAction(index) {
@@ -146,12 +182,15 @@ Panel {
 
   function ensureCursor() {
     if (focusSection === "list" && (!listVisible() || listCount() === 0)) focusSection = "actions"
+    if (focusSection === "conflicts" && cloud.conflicts.length === 0) focusSection = "actions"
     if (focusSection === "actions" && !actionEnabled(actionIndex)) {
       var index = firstEnabledAction()
       if (index !== -1) actionIndex = index
     }
     if (fileIndex >= cloud.files.length) fileIndex = Math.max(0, cloud.files.length - 1)
     if (activityIndex >= cloud.activities.length) activityIndex = Math.max(0, cloud.activities.length - 1)
+    if (notificationIndex >= cloud.notifications.length) notificationIndex = Math.max(0, cloud.notifications.length - 1)
+    if (conflictIndex >= visibleConflicts.length) conflictIndex = Math.max(0, visibleConflicts.length - 1)
   }
 
   function moveCursor(dx, dy) {
@@ -165,18 +204,34 @@ Panel {
     if (focusSection === "header") {
       if (dy > 0) {
         if (firstEnabledAction() !== -1) { focusSection = "actions"; actionIndex = firstEnabledAction() }
+        else if (cloud.conflicts.length > 0) selectConflict(0)
         else if (listVisible() && listCount() > 0) { focusSection = "list"; setListIndex(0) }
       }
       return
     }
     if (focusSection === "actions") {
       if (dy < 0) setHeaderCursor()
-      else if (dy > 0 && listVisible() && listCount() > 0) { focusSection = "list"; setListIndex(0) }
+      else if (dy > 0) {
+        if (cloud.conflicts.length > 0) selectConflict(0)
+        else if (listVisible() && listCount() > 0) { focusSection = "list"; setListIndex(0) }
+      }
+      return
+    }
+    if (focusSection === "conflicts") {
+      if (dy < 0 && conflictIndex === 0) {
+        if (firstEnabledAction() !== -1) { focusSection = "actions"; actionIndex = firstEnabledAction(); panelFlick.contentY = 0 }
+        else setHeaderCursor()
+      } else if (dy > 0 && conflictIndex >= visibleConflicts.length - 1) {
+        if (listVisible() && listCount() > 0) { focusSection = "list"; setListIndex(0) }
+      } else {
+        selectConflict(conflictIndex + dy)
+      }
       return
     }
     if (focusSection === "list") {
       if (dy < 0 && listIndex() === 0) {
-        if (firstEnabledAction() !== -1) { focusSection = "actions"; actionIndex = firstEnabledAction(); panelFlick.contentY = 0 }
+        if (visibleConflicts.length > 0) selectConflict(visibleConflicts.length - 1)
+        else if (firstEnabledAction() !== -1) { focusSection = "actions"; actionIndex = firstEnabledAction(); panelFlick.contentY = 0 }
         else setHeaderCursor()
       } else {
         setListIndex(listIndex() + dy)
@@ -184,14 +239,20 @@ Panel {
     }
   }
 
+  function refreshView(view) {
+    if (view === "recent") cloud.refreshFiles(false, false)
+    else if (view === "activities") cloud.refreshActivities(false)
+    else cloud.refreshNotifications(false)
+  }
+
   function switchView(direction) {
     if (!listVisible()) return
-    var view = direction > 0 ? "activities" : "recent"
+    var index = Math.max(0, Math.min(viewOrder.length - 1, viewOrder.indexOf(activityView) + direction))
+    var view = viewOrder[index]
     if (view === activityView) return
     activityView = view
     panelFlick.contentY = 0
-    if (view === "recent") cloud.refreshFiles(false, false)
-    else cloud.refreshActivities(false)
+    refreshView(view)
     if (cursorActive && focusSection === "list") {
       if (listCount() > 0) setListIndex(0)
       else ensureCursor()
@@ -212,12 +273,16 @@ Panel {
       if (actionEnabled(actionIndex)) actionRow.children[actionIndex].triggered()
       return
     }
+    if (focusSection === "conflicts") {
+      if (visibleConflicts.length > 0) cloud.openFile(visibleConflicts[conflictIndex])
+      return
+    }
     if (focusSection !== "list" || listCount() === 0) return
     if (activityView === "recent") {
       cloud.openFile(cloud.files[fileIndex])
       return
     }
-    var row = activityRepeater.itemAt(activityIndex)
+    var row = activityView === "activities" ? activityRepeater.itemAt(activityIndex) : notificationRepeater.itemAt(notificationIndex)
     if (!row) return
     if (byReturn && row.hasLink) row.openLink()
     else row.toggleExpanded()
@@ -241,7 +306,10 @@ Panel {
 
   function scrollCursorIntoView() {
     if (focusSection !== "list") return
-    var item = activityView === "recent" ? fileRepeater.itemAt(fileIndex) : activityRepeater.itemAt(activityIndex)
+    var item = null
+    if (activityView === "recent") item = fileRepeater.itemAt(fileIndex)
+    else if (activityView === "activities") item = activityRepeater.itemAt(activityIndex)
+    else item = notificationRepeater.itemAt(notificationIndex)
     if (item) scrollItemIntoView(item)
   }
 
@@ -250,8 +318,7 @@ Panel {
     focusSection = "header"
     panelFlick.contentY = 0
     cloud.refresh()
-    if (root.activityView === "recent") cloud.refreshFiles(false, false)
-    if (root.activityView === "activities") cloud.refreshActivities(false)
+    refreshView(root.activityView)
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
 
@@ -275,6 +342,12 @@ Panel {
     function onActivitiesChanged() {
       if (root.cursorActive) root.ensureCursor()
     }
+    function onNotificationsChanged() {
+      if (root.cursorActive) root.ensureCursor()
+    }
+    function onConflictsChanged() {
+      if (root.cursorActive) root.ensureCursor()
+    }
     function onBusyChanged() {
       if (cloud.busy) { root.refreshHold = true; refreshRelease.stop() }
       else refreshRelease.restart()
@@ -282,6 +355,14 @@ Panel {
   }
 
   Timer { id: refreshRelease; interval: 600; onTriggered: root.refreshHold = false }
+
+  Timer {
+    interval: 4000
+    repeat: true
+    running: root.opened && root.activityView === "recent" && cloud.files.length > 0
+    triggeredOnStart: true
+    onTriggered: cloud.pollFileStatuses()
+  }
 
   IpcHandler {
     target: root.ipcTarget
@@ -292,6 +373,14 @@ Panel {
     function toggle(): void { root.toggle() }
     function refresh(): string { cloud.refresh(); return "ok" }
     function status(): string { return cloud.statusText }
+    function pause(): string { cloud.setSyncPaused(true); return "ok" }
+    function resume(): string { cloud.setSyncPaused(false); return "ok" }
+    function view(name: string): string {
+      if (root.viewOrder.indexOf(name) === -1) return "unknown view"
+      root.activityView = name
+      if (root.opened) root.refreshView(name)
+      return "ok"
+    }
   }
 
   KeyboardPanel {
@@ -303,7 +392,7 @@ Panel {
     centerOnBar: false
     focusTarget: keyCatcher
     contentWidth: panel.fittedContentWidth(Style.space(380))
-    contentHeight: panel.fittedContentHeight(column.implicitHeight, Style.space(560))
+    contentHeight: panel.fittedContentHeight(staticColumn.implicitHeight + listColumn.implicitHeight + Style.space(12), Style.space(560))
 
     PanelKeyCatcher {
       id: keyCatcher
@@ -324,22 +413,19 @@ Panel {
         if (text === "r" || text === "R") root.refreshVisible()
         else if (text === "o" || text === "O") cloud.openFolder()
         else if (text === "c" || text === "C") cloud.openClient()
+        else if ((text === "x" || text === "X") && root.cursorActive && root.focusSection === "list" && root.activityView === "notifications") {
+          var row = notificationRepeater.itemAt(root.notificationIndex)
+          if (row) row.dismiss()
+        }
       }
 
-      Flickable {
-        id: panelFlick
+      ColumnLayout {
         anchors.fill: parent
-        contentWidth: width
-        contentHeight: column.implicitHeight
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        flickableDirection: Flickable.VerticalFlick
-        interactive: contentHeight > height
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        spacing: Style.space(12)
 
         Column {
-          id: column
-          width: panelFlick.width
+          id: staticColumn
+          Layout.fillWidth: true
           spacing: Style.space(12)
 
           Item {
@@ -352,7 +438,7 @@ Panel {
               width: parent.width
               title: "Nextcloud"
               meta: cloud.active ? root.plainStatus(cloud.statusText) : "Client stopped"
-              foreground: root.foreground
+              foreground: cloud.syncError ? root.urgent : root.foreground
               fontFamily: root.fontFamily
               iconOpacity: cloud.active ? 1.0 : 0.5
               iconComponent: Component {
@@ -362,6 +448,16 @@ Panel {
                 Row {
                   visible: cloud.installed
                   spacing: Style.space(7)
+
+                  PanelActionButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: cloud.running && cloud.authenticated
+                    iconText: cloud.paused ? "󰐊" : "󰏤"
+                    tooltipText: cloud.paused ? "Resume synchronization" : "Pause synchronization"
+                    foreground: hero.foreground
+                    fontFamily: root.fontFamily
+                    onClicked: cloud.togglePaused()
+                  }
 
                   Text {
                     anchors.verticalCenter: parent.verticalCenter
@@ -453,12 +549,78 @@ Panel {
           }
 
           Column {
+            visible: cloud.conflicts.length > 0
+            width: parent.width
+            spacing: Style.space(6)
+
+            Text {
+              text: "SYNC CONFLICTS (" + cloud.conflicts.length + ")"
+              color: root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              font.bold: true
+              font.letterSpacing: 1.0
+            }
+
+            Repeater {
+              id: conflictRepeater
+              model: root.visibleConflicts
+              ConflictRow { required property var modelData; required property int index; width: parent.width; file: modelData; rowIndex: index }
+            }
+
+            Text {
+              visible: cloud.conflicts.length > root.visibleConflicts.length
+              width: parent.width
+              text: "+" + (cloud.conflicts.length - root.visibleConflicts.length) + " more conflicts in the folder"
+              color: root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+
+            Text {
+              width: parent.width
+              text: "Both versions were kept. Open a conflict to compare the copies and delete the one you don't want."
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+          }
+
+          Column {
             visible: cloud.authenticated && cloud.active
             width: parent.width
             spacing: Style.spacing.labelGap
             InfoPair { label: "Account"; value: cloud.displayName || "Connected" }
             InfoPair { label: "Local folder"; value: cloud.accountPath }
             InfoPair { label: "Stored locally"; value: Model.formatBytes(cloud.usedBytes) }
+            InfoPair { visible: cloud.quotaKnown; label: "Server storage"; value: root.quotaText }
+
+            Item {
+              visible: cloud.quotaKnown && root.quotaCapacityBytes > 0
+              width: parent.width
+              height: Math.max(Style.space(4), Math.round(Style.spacing.controlHeight * 0.14))
+
+              Rectangle {
+                id: quotaTrack
+                anchors.fill: parent
+                radius: height / 2
+                color: Style.selectedFillFor(root.foreground, Color.accent)
+              }
+
+              Rectangle {
+                anchors.left: quotaTrack.left
+                anchors.verticalCenter: quotaTrack.verticalCenter
+                height: quotaTrack.height
+                radius: quotaTrack.radius
+                width: quotaTrack.width * root.quotaFraction
+                color: root.quotaFraction >= 0.9 ? root.urgent : root.foreground
+
+                Behavior on width {
+                  NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
+                }
+              }
+            }
           }
 
           PanelSeparator { visible: cloud.authenticated && cloud.active; foreground: root.foreground }
@@ -469,7 +631,7 @@ Panel {
             width: parent.width
             spacing: Style.spacing.md
 
-            readonly property real cellWidth: (width - spacing) / 2
+            readonly property real cellWidth: (width - spacing * 2) / 3
 
             Button {
               width: activitySwitch.cellWidth
@@ -501,69 +663,136 @@ Panel {
                 cloud.refreshActivities(false)
               }
             }
-          }
 
-          Column {
-            visible: cloud.authenticated && cloud.active && root.activityView === "recent"
-            width: parent.width
-            spacing: Style.space(10)
-
-            PanelSectionHeader { text: "ACTIVITY"; foreground: root.foreground; fontFamily: root.fontFamily }
-
-            Text {
-              visible: cloud.files.length === 0
-              width: parent.width
-              text: cloud.fileRefreshing ? "Checking Nextcloud activity…" : "No recent activity found."
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.body
-              horizontalAlignment: Text.AlignHCenter
-              textFormat: Text.PlainText
-            }
-
-            Column {
-              id: fileColumn
-              visible: cloud.files.length > 0
-              width: parent.width
-              spacing: Style.space(6)
-
-              Repeater {
-                id: fileRepeater
-                model: cloud.files
-                FileRow { required property var modelData; required property int index; width: fileColumn.width; file: modelData; rowIndex: index }
+            Button {
+              width: activitySwitch.cellWidth
+              text: "Notifications"
+              selected: root.activityView === "notifications"
+              bordered: true
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              fontSize: Style.font.bodySmall
+              verticalPadding: Style.spacing.controlPaddingY
+              onClicked: {
+                root.activityView = "notifications"
+                cloud.refreshNotifications(false)
               }
             }
           }
+        }
+
+        Flickable {
+          id: panelFlick
+          Layout.fillWidth: true
+          Layout.fillHeight: true
+          contentWidth: width
+          contentHeight: listColumn.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          flickableDirection: Flickable.VerticalFlick
+          interactive: contentHeight > height
+          ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
           Column {
-            visible: cloud.authenticated && cloud.active && root.activityView === "activities"
-            width: parent.width
-            spacing: Style.space(6)
+            id: listColumn
+            width: panelFlick.width
+            spacing: Style.space(12)
 
-            Text {
-              visible: cloud.activityError !== "" || cloud.activities.length === 0
+            Column {
+              visible: cloud.authenticated && cloud.active && root.activityView === "recent"
               width: parent.width
-              text: cloud.activityError !== ""
-                ? cloud.activityError
-                : (cloud.activityRefreshing ? "Loading Nextcloud activities…" : "No server activities found.")
-              color: cloud.activityError !== "" ? root.urgent : root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.body
-              horizontalAlignment: Text.AlignHCenter
-              wrapMode: Text.WordWrap
-              textFormat: Text.PlainText
+              spacing: Style.space(10)
+
+              PanelSectionHeader { text: "ACTIVITY"; foreground: root.foreground; fontFamily: root.fontFamily }
+
+              Text {
+                visible: cloud.files.length === 0
+                width: parent.width
+                text: cloud.fileRefreshing ? "Checking Nextcloud activity…" : "No recent activity found."
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+                horizontalAlignment: Text.AlignHCenter
+                textFormat: Text.PlainText
+              }
+
+              Column {
+                id: fileColumn
+                visible: cloud.files.length > 0
+                width: parent.width
+                spacing: Style.space(6)
+
+                Repeater {
+                  id: fileRepeater
+                  model: cloud.files
+                  FileRow { required property var modelData; required property int index; width: fileColumn.width; file: modelData; rowIndex: index }
+                }
+              }
             }
 
-            Repeater {
-              id: activityRepeater
-              model: cloud.activities
+            Column {
+              visible: cloud.authenticated && cloud.active && root.activityView === "activities"
+              width: parent.width
+              spacing: Style.space(6)
 
-              ActivityRow {
-                required property var modelData
-                required property int index
+              Text {
+                visible: cloud.activityError !== "" || cloud.activities.length === 0
                 width: parent.width
-                activity: modelData
-                rowIndex: index
+                text: cloud.activityError !== ""
+                  ? cloud.activityError
+                  : (cloud.activityRefreshing ? "Loading Nextcloud activities…" : "No server activities found.")
+                color: cloud.activityError !== "" ? root.urgent : root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+              }
+
+              Repeater {
+                id: activityRepeater
+                model: cloud.activities
+
+                ActivityRow {
+                  required property var modelData
+                  required property int index
+                  width: parent.width
+                  activity: modelData
+                  rowIndex: index
+                }
+              }
+            }
+
+            Column {
+              visible: cloud.authenticated && cloud.active && root.activityView === "notifications"
+              width: parent.width
+              spacing: Style.space(6)
+
+              Text {
+                visible: cloud.notificationError !== "" || cloud.notifications.length === 0
+                width: parent.width
+                text: cloud.notificationError !== ""
+                  ? cloud.notificationError
+                  : (cloud.notificationRefreshing ? "Loading Nextcloud notifications…" : "No pending notifications — all clear.")
+                color: cloud.notificationError !== "" ? root.urgent : root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+              }
+
+              Repeater {
+                id: notificationRepeater
+                model: cloud.notifications
+
+                NotificationRow {
+                  required property var modelData
+                  required property int index
+                  width: parent.width
+                  notification: modelData
+                  rowIndex: index
+                }
               }
             }
           }
@@ -618,9 +847,13 @@ Panel {
   }
 
   component FileRow: CursorSurface {
+    id: fileRow
     property var file: null
     property int rowIndex: 0
     readonly property string fileName: file ? String(file.name || "Untitled") : "Untitled"
+    readonly property string syncState: file && file.syncStatus ? String(file.syncStatus) : ""
+    readonly property bool syncingNow: syncState === "SYNC" || syncState === "NEW"
+    readonly property bool syncFailed: syncState === "ERROR"
     hasCursor: root.cursorActive && root.focusSection === "list" && root.activityView === "recent" && root.fileIndex === rowIndex
     foreground: root.foreground
     implicitHeight: fileContent.implicitHeight + Style.spacing.rowPaddingX
@@ -628,12 +861,185 @@ Panel {
     RowLayout {
       anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
       anchors.leftMargin: Style.space(10); anchors.rightMargin: Style.space(10); spacing: Style.space(8)
-      Text { text: Model.fileGlyph(fileName); color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.icon; Layout.alignment: Qt.AlignVCenter }
+      Text {
+        id: fileGlyph
+        text: fileRow.syncingNow ? "󰑐" : fileRow.syncFailed ? "󰀦" : Model.fileGlyph(fileRow.fileName)
+        color: fileRow.syncFailed ? root.urgent : fileRow.syncingNow ? Color.accent : root.foreground
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.icon
+        Layout.alignment: Qt.AlignVCenter
+
+        NumberAnimation on rotation {
+          running: fileRow.syncingNow && root.opened
+          from: 0; to: 360
+          duration: 2400
+          loops: Animation.Infinite
+        }
+
+        Connections {
+          target: fileRow
+          function onSyncingNowChanged() { if (!fileRow.syncingNow) fileGlyph.rotation = 0 }
+        }
+      }
       ColumnLayout {
         id: fileContent
         Layout.fillWidth: true; spacing: Style.space(1)
         Text { Layout.fillWidth: true; text: fileName; textFormat: Text.PlainText; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.body; elide: Text.ElideRight }
         Text { Layout.fillWidth: true; text: Model.fileMeta(file); textFormat: Text.PlainText; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; elide: Text.ElideRight }
+      }
+    }
+  }
+
+  component ConflictRow: CursorSurface {
+    id: conflictRow
+    property var file: null
+    property int rowIndex: 0
+    foreground: root.urgent
+    hasCursor: root.cursorActive && root.focusSection === "conflicts" && root.conflictIndex === rowIndex
+    implicitHeight: conflictContent.implicitHeight + Style.spacing.rowPaddingX
+
+    MouseArea {
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onEntered: root.selectConflict(conflictRow.rowIndex)
+      onClicked: cloud.openFile(conflictRow.file)
+    }
+
+    RowLayout {
+      id: conflictContent
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.leftMargin: Style.space(10)
+      anchors.rightMargin: Style.space(10)
+      spacing: Style.space(8)
+
+      Text {
+        text: "󰀦"
+        color: root.urgent
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.icon
+        Layout.alignment: Qt.AlignTop
+      }
+
+      ColumnLayout {
+        Layout.fillWidth: true
+        spacing: Style.space(1)
+
+        Text {
+          Layout.fillWidth: true
+          text: conflictRow.file ? String(conflictRow.file.name || "Conflicted file") : ""
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+          elide: Text.ElideMiddle
+          textFormat: Text.PlainText
+        }
+
+        Text {
+          Layout.fillWidth: true
+          text: conflictRow.file ? String(conflictRow.file.folder || "/") : ""
+          color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          elide: Text.ElideMiddle
+          textFormat: Text.PlainText
+        }
+      }
+    }
+  }
+
+  component NotificationRow: CursorSurface {
+    id: notificationRow
+    property var notification: null
+    property int rowIndex: 0
+    property bool expanded: false
+    readonly property string safeLink: notification ? root.safeActivityLink(notification.link) : ""
+    readonly property bool hasLink: safeLink !== ""
+    readonly property string summary: {
+      if (!notification) return ""
+      var title = String(notification.title || "Nextcloud notification")
+      var detail = String(notification.detail || "")
+      return detail === "" ? title : title + "\n" + detail
+    }
+    foreground: root.foreground
+    hasCursor: root.cursorActive && root.focusSection === "list" && root.activityView === "notifications" && root.notificationIndex === rowIndex
+    implicitHeight: notificationContent.implicitHeight + Style.spacing.rowPaddingX
+
+    function openLink() {
+      if (safeLink !== "") Qt.openUrlExternally(safeLink)
+    }
+
+    function toggleExpanded() {
+      expanded = !expanded
+    }
+
+    function dismiss() {
+      if (notification) cloud.dismissNotification(notification.id)
+    }
+
+    MouseArea {
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: notificationRow.hasLink ? Qt.PointingHandCursor : Qt.ArrowCursor
+      onEntered: root.selectNotification(notificationRow.rowIndex)
+      onClicked: notificationRow.openLink()
+    }
+
+    RowLayout {
+      id: notificationContent
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.leftMargin: Style.space(10)
+      anchors.rightMargin: Style.space(10)
+      spacing: Style.space(8)
+
+      Text {
+        text: "󰂚"
+        color: root.foreground
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.icon
+        Layout.alignment: Qt.AlignTop
+      }
+
+      ColumnLayout {
+        Layout.fillWidth: true
+        spacing: Style.space(1)
+
+        Text {
+          Layout.fillWidth: true
+          text: notificationRow.summary
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+          maximumLineCount: notificationRow.expanded ? 100 : 2
+          elide: notificationRow.expanded ? Text.ElideNone : Text.ElideRight
+        }
+
+        Text {
+          Layout.fillWidth: true
+          text: notification ? Model.relativeTime(notification.ts) + (notification.app ? " · " + root.plainStatus(notification.app) : "") : ""
+          color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          textFormat: Text.PlainText
+        }
+      }
+
+      Button {
+        iconText: "󰅖"
+        tooltipText: "Dismiss on the server"
+        foreground: root.foreground
+        fontFamily: root.fontFamily
+        iconSize: Style.font.bodySmall
+        horizontalPadding: Style.space(6)
+        verticalPadding: Style.space(6)
+        Layout.alignment: Qt.AlignVCenter
+        onClicked: notificationRow.dismiss()
       }
     }
   }

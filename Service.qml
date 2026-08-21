@@ -11,12 +11,24 @@ Item {
   property bool running: false
   property bool authenticated: false
   property bool syncing: false
+  property bool syncError: false
   property int _desired: -1
   property bool refreshing: false
   property bool activityRefreshing: false
   property double activitiesFetchedAt: 0
+  property bool notificationRefreshing: false
+  property double notificationsFetchedAt: 0
   property bool fileRefreshing: false
   property double filesFetchedAt: 0
+  property bool paused: false
+  property var conflicts: []
+  property var notifications: []
+  property string notificationError: ""
+  property double quotaUsedBytes: 0
+  property double quotaTotalBytes: 0
+  property double quotaFreeBytes: 0
+  property double quotaRelative: 0
+  property bool quotaKnown: false
   property string statusText: "Checking…"
   property string accountPath: ""
   property string serverUrl: ""
@@ -29,9 +41,10 @@ Item {
   property string lastError: ""
   readonly property string helperPath: Model.filePath(Qt.resolvedUrl("status.py"))
   readonly property bool active: _desired === -1 ? running : _desired === 1
-  readonly property bool busy: statusProcess.running || activityProcess.running || fileProcess.running || controlProcess.running
+  readonly property bool busy: statusProcess.running || activityProcess.running || notificationProcess.running || fileProcess.running || controlProcess.running || opProcess.running
   readonly property int refreshIntervalSec: intSetting("refreshIntervalSec", 30, 10, 3600)
   readonly property bool notificationsEnabled: setting("notificationsEnabled", true) === true
+  readonly property int storageBudgetGb: intSetting("storageBudgetGb", 0, 0, 1000000)
   readonly property string safeServerUrl: safeHttpUrl(serverUrl)
 
   function setting(name, fallback) {
@@ -68,6 +81,58 @@ Item {
     activityProcess.running = true
   }
 
+  function refreshNotifications(force) {
+    if (notificationProcess.running || helperPath === "" || !running) return
+    if (!force && notificationsFetchedAt > 0 && Date.now() - notificationsFetchedAt < 300000) return
+    notificationRefreshing = true
+    notificationError = ""
+    notificationProcess.command = ["python3", helperPath, "40", "--notifications"]
+    notificationProcess.running = true
+  }
+
+  function dismissNotification(id) {
+    var numeric = parseInt(String(id), 10)
+    if (!isFinite(numeric) || numeric <= 0 || opProcess.running || helperPath === "") return
+    opProcess.onDone = function() { refreshNotifications(true) }
+    opProcess.command = ["python3", helperPath, "--dismiss-notification", String(numeric)]
+    opProcess.running = true
+  }
+
+  function setSyncPaused(value) {
+    if (opProcess.running || helperPath === "" || !running) return
+    opProcess.onDone = function() { delayedRefresh.restart() }
+    opProcess.command = ["python3", helperPath, value ? "--pause" : "--resume"]
+    opProcess.running = true
+  }
+
+  function togglePaused() {
+    setSyncPaused(!paused)
+  }
+
+  function pollFileStatuses() {
+    if (fileStatusProcess.running || helperPath === "" || files.length === 0) return
+    var command = ["python3", helperPath, "--file-status"]
+    for (var i = 0; i < files.length; i++) command.push(String(files[i].path))
+    fileStatusProcess.command = command
+    fileStatusProcess.running = true
+  }
+
+  function applyFileStatuses(raw) {
+    var parsed = Model.parseStatus(raw)
+    if (!parsed.ok || !parsed.statuses || typeof parsed.statuses !== "object") return
+    var changed = false
+    var updated = files.map(function(row) {
+      var status = parsed.statuses[row.path]
+      if (status === undefined || status === row.syncStatus) return row
+      changed = true
+      var copy = {}
+      for (var key in row) copy[key] = row[key]
+      copy.syncStatus = status
+      return copy
+    })
+    if (changed) files = updated
+  }
+
   function refreshFiles(force, notify) {
     if (fileProcess.running || helperPath === "" || !authenticated) return
     if (!force && filesFetchedAt > 0 && Date.now() - filesFetchedAt < 300000) return
@@ -91,6 +156,8 @@ Item {
     }
     authenticated = parsed.authenticated === true
     syncing = parsed.syncing === true
+    syncError = parsed.syncError === true
+    paused = parsed.paused === true
     statusText = String(parsed.statusText || "Unavailable")
     accountPath = String(parsed.accountPath || "")
     serverUrl = String(parsed.serverUrl || "")
@@ -103,7 +170,18 @@ Item {
     if (!parsed.ok) { lastError = parsed.lastError || "Could not scan Nextcloud files"; return }
     usedBytes = Number(parsed.usedBytes || 0)
     files = parsed.files || []
+    conflicts = parsed.conflicts || []
     filesFetchedAt = Date.now()
+  }
+
+  function applyQuota(parsed) {
+    var quota = parsed ? parsed.quota : null
+    if (!quota || typeof quota !== "object") return
+    quotaUsedBytes = Number(quota.usedBytes || 0)
+    quotaTotalBytes = Number(quota.totalBytes || 0)
+    quotaFreeBytes = Number(quota.freeBytes || 0)
+    quotaRelative = Number(quota.relative || 0)
+    quotaKnown = true
   }
 
   function applyActivities(raw) {
@@ -112,6 +190,16 @@ Item {
     activities = parsed.activities || []
     activityError = String(parsed.activityError || "")
     if (activityError === "") activitiesFetchedAt = Date.now()
+    applyQuota(parsed)
+  }
+
+  function applyNotifications(raw) {
+    var parsed = Model.parseStatus(raw)
+    if (!parsed.ok) { notificationError = parsed.lastError || "Could not read Nextcloud notifications"; return }
+    notifications = parsed.notifications || []
+    notificationError = String(parsed.notificationError || "")
+    if (notificationError === "") notificationsFetchedAt = Date.now()
+    applyQuota(parsed)
   }
 
   function openFolder() {
@@ -227,6 +315,48 @@ Item {
       root.activityRefreshing = false
       if (exitCode === 0) root.applyActivities(activityOut.text)
       else root.activityError = String(activityErr.text || activityOut.text || "Could not read Nextcloud activities").trim()
+    }
+  }
+
+  Process {
+    id: notificationProcess
+    running: false
+    command: []
+    stdout: StdioCollector { id: notificationOut; waitForEnd: true }
+    stderr: StdioCollector { id: notificationErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      root.notificationRefreshing = false
+      if (exitCode === 0) root.applyNotifications(notificationOut.text)
+      else root.notificationError = String(notificationErr.text || notificationOut.text || "Could not read Nextcloud notifications").trim()
+    }
+  }
+
+  Process {
+    id: opProcess
+    property var onDone: null
+    running: false
+    command: []
+    stdout: StdioCollector { id: opOut; waitForEnd: true }
+    stderr: StdioCollector { id: opErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      var callback = onDone
+      onDone = null
+      if (exitCode === 0) {
+        if (callback) callback()
+      } else {
+        root.lastError = String(opErr.text || opOut.text || "Nextcloud command failed").trim()
+      }
+    }
+  }
+
+  Process {
+    id: fileStatusProcess
+    running: false
+    command: []
+    stdout: StdioCollector { id: fileStatusOut; waitForEnd: true }
+    stderr: StdioCollector { waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode === 0) root.applyFileStatuses(fileStatusOut.text)
     }
   }
 

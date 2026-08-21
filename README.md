@@ -1,8 +1,9 @@
 # Nextcloud for Omarchy
 
 A Quattro bar widget for the Nextcloud Desktop client. It shows client and
-sync status, recent local activity, storage use, and shortcuts for the local
-folder, Nextcloud Activities, settings, and the configured server.
+sync status, recent local activity, server activities and notifications,
+storage use and server quota, sync-conflict alerts, pause/resume control,
+and shortcuts for the local folder, settings, and the configured server.
 
 ![Nextcloud panel](preview.png)
 
@@ -42,10 +43,30 @@ state; existing client accounts are picked up as-is.
 - The panel toggle starts or stops Nextcloud Desktop.
 - Activity notifications can be disabled in the widget settings.
 - **Recent changes** shows recently modified local files inside the widget.
+  Files currently being synchronized spin an accent sync icon (queried from
+  the client's local socket, refreshed every few seconds while the panel is
+  open); files whose sync failed show an urgent warning icon.
 - **Activities** displays the authenticated Nextcloud server activity feed
   directly in the widget. The existing desktop-client credential is read from
   the system keyring only when this tab needs fresh data and is never stored by
   this plugin. Periodic local-status polling does not access the keyring.
+- **Notifications** lists the server's pending notification-bell items and can
+  dismiss them on the server — unlike closing the client's popup, a dismissed
+  notification stays gone after the client reconnects. With the cursor on a
+  notification, `x` dismisses it.
+- **Pause/Resume**: the small pause button beside the client toggle in the
+  panel header pauses or resumes synchronization via the client's
+  CloudProviders D-Bus action.
+- **Sync conflicts** found in the local folder are listed in an alert section
+  and announced with an urgent desktop notification when new ones appear;
+  opening one reveals the file in Nautilus.
+- **Sync errors** reported by the client turn the bar icon and its badge dot
+  urgent, color the panel header, and raise a one-shot urgent notification
+  when the account enters the error state.
+- **Server storage** shows the account quota with a usage meter once the
+  Activities or Notifications tab has loaded. Capped accounts use the server
+  quota; unlimited accounts use the server's reported free space, or the
+  "Storage meter capacity" widget setting when the server reports neither.
 - Local-file scanning runs when Recent changes needs fresh data and at most once
   every five minutes for notifications; the 30-second status poll does not scan
   the synchronized folder.
@@ -55,12 +76,15 @@ state; existing client accounts are picked up as-is.
 Nextcloud app passwords are independently revocable, but Nextcloud does not
 currently offer endpoint-level scopes for them. The plugin therefore enforces
 least privilege locally: it selects only the configured account's keyring
-entry, requests activities only when the Activities tab is opened or manually
-refreshed, caches successful results for five minutes, sends only `GET` requests
-to the fixed Activity API v2 endpoint, refuses redirects, limits responses to 1
-MiB of JSON, and retains only the activity fields displayed by the panel.
-Activity links are limited to HTTP(S) URLs on the configured Nextcloud server
-origin.
+entry, requests server data only when the Activities or Notifications tab is
+opened or manually refreshed, caches successful results for five minutes,
+refuses redirects, limits responses to 1 MiB of JSON, and retains only the
+fields displayed by the panel. The endpoints used are fixed: `GET` on the
+Activity API v2 and Notifications API v2 plus `GET` on `cloud/user` for the
+quota, and `DELETE` on a single Notifications API v2 id — the only write, sent
+exclusively when the user dismisses that notification. Activity and
+notification links are limited to HTTP(S) URLs on the configured Nextcloud
+server origin.
 
 The helper stores only an activity timestamp under
 `~/.local/state/omarchy/thefreshoffice.nextcloud/` to avoid repeating notifications.

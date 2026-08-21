@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -49,6 +50,15 @@ def find_menu_item(service, menu_path, label):
 
 
 def open_settings():
+  # The CloudProviders account exposes an "opensettings" gtk action, which
+  # avoids matching localized dbusmenu labels. Fall back to the tray menu.
+  action_code, _ = command_output([
+    "busctl", "--user", "--auto-start=no", "call",
+    CLOUD_PROVIDER_SERVICE, CLOUD_PROVIDER_ACCOUNT,
+    "org.gtk.Actions", "Activate", "sava{sv}", "opensettings", "0", "0",
+  ])
+  if action_code == 0:
+    return True
   code, output = command_output([
     "busctl", "--user", "get-property", "org.kde.StatusNotifierWatcher",
     "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher", "RegisteredStatusNotifierItems",
@@ -189,18 +199,12 @@ class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     return None
 
 
-def fetch_server_activity(account, limit):
-  server_url = str(account.get("serverUrl", "")).rstrip("/")
+def ocs_json(account, endpoint, passwords, label, method="GET"):
   user = str(account.get("credentialUser", ""))
-  if not server_url or not user:
-    return [], "Nextcloud account details are unavailable"
-  endpoint = server_url + "/ocs/v2.php/apps/activity/api/v2/activity?" + urllib.parse.urlencode({
-    "format": "json", "limit": limit, "sort": "desc",
-  })
   opener = urllib.request.build_opener(NoRedirectHandler())
-  for password in keyring_passwords(account):
+  for password in passwords:
     token = base64.b64encode((user + ":" + password).encode("utf-8")).decode("ascii")
-    request = urllib.request.Request(endpoint, method="GET", headers={
+    request = urllib.request.Request(endpoint, method=method, headers={
       "Accept": "application/json",
       "Authorization": "Basic " + token,
       "OCS-APIRequest": "true",
@@ -208,42 +212,153 @@ def fetch_server_activity(account, limit):
     })
     try:
       with opener.open(request, timeout=8) as response:
-        content_type = response.headers.get_content_type()
-        if content_type != "application/json":
-          return [], "Nextcloud returned an unexpected activity response"
         raw_payload = response.read(1024 * 1024 + 1)
         if len(raw_payload) > 1024 * 1024:
-          return [], "Nextcloud activity response was too large"
-        payload = json.loads(raw_payload)
+          return None, f"Nextcloud {label} response was too large"
+        if not raw_payload:
+          return {}, ""
+        if response.headers.get_content_type() != "application/json":
+          return None, f"Nextcloud returned an unexpected {label} response"
+        return json.loads(raw_payload), ""
     except urllib.error.HTTPError as error:
       if error.code == 401:
         continue
-      return [], f"Nextcloud activity request failed ({error.code})"
+      return None, f"Nextcloud {label} request failed ({error.code})"
     except (OSError, ValueError, urllib.error.URLError):
-      return [], "Could not reach the Nextcloud activity service"
-    rows = payload.get("ocs", {}).get("data", [])
-    if not isinstance(rows, list):
-      return [], "Nextcloud returned an unexpected activity response"
-    activities = []
-    for row in rows:
-      if not isinstance(row, dict):
-        continue
-      activities.append({
-        "id": int(row.get("activity_id", 0) or 0),
-        "kind": str(row.get("app", "") or row.get("type", "") or "activity"),
-        "title": str(row.get("subject", "") or "Nextcloud activity"),
-        "detail": str(row.get("message", "") or ""),
-        "link": safe_activity_link(row.get("link", ""), server_url),
-        "icon": str(row.get("icon", "") or ""),
-        "ts": activity_timestamp(row.get("datetime", "")),
-      })
-    return activities, ""
-  return [], "Could not unlock the Nextcloud account credential"
+      return None, f"Could not reach the Nextcloud {label} service"
+  return None, "Could not unlock the Nextcloud account credential"
+
+
+def fetch_server_activity(account, limit, passwords):
+  server_url = str(account.get("serverUrl", "")).rstrip("/")
+  if not server_url or not account.get("credentialUser"):
+    return [], "Nextcloud account details are unavailable"
+  endpoint = server_url + "/ocs/v2.php/apps/activity/api/v2/activity?" + urllib.parse.urlencode({
+    "format": "json", "limit": limit, "sort": "desc",
+  })
+  payload, error = ocs_json(account, endpoint, passwords, "activity")
+  if error:
+    return [], error
+  rows = payload.get("ocs", {}).get("data", [])
+  if not isinstance(rows, list):
+    return [], "Nextcloud returned an unexpected activity response"
+  activities = []
+  for row in rows:
+    if not isinstance(row, dict):
+      continue
+    activities.append({
+      "id": int(row.get("activity_id", 0) or 0),
+      "kind": str(row.get("app", "") or row.get("type", "") or "activity"),
+      "title": str(row.get("subject", "") or "Nextcloud activity"),
+      "detail": str(row.get("message", "") or ""),
+      "link": safe_activity_link(row.get("link", ""), server_url),
+      "icon": str(row.get("icon", "") or ""),
+      "ts": activity_timestamp(row.get("datetime", "")),
+    })
+  return activities, ""
+
+
+def fetch_server_notifications(account, limit, passwords):
+  server_url = str(account.get("serverUrl", "")).rstrip("/")
+  if not server_url or not account.get("credentialUser"):
+    return [], "Nextcloud account details are unavailable"
+  endpoint = server_url + "/ocs/v2.php/apps/notifications/api/v2/notifications?format=json"
+  payload, error = ocs_json(account, endpoint, passwords, "notification")
+  if error:
+    return [], error
+  rows = payload.get("ocs", {}).get("data", [])
+  if not isinstance(rows, list):
+    return [], "Nextcloud returned an unexpected notification response"
+  notifications = []
+  for row in rows[:limit]:
+    if not isinstance(row, dict):
+      continue
+    notifications.append({
+      "id": int(row.get("notification_id", 0) or 0),
+      "app": str(row.get("app", "") or ""),
+      "title": str(row.get("subject", "") or "Nextcloud notification"),
+      "detail": str(row.get("message", "") or ""),
+      "link": safe_activity_link(row.get("link", ""), server_url),
+      "ts": activity_timestamp(row.get("datetime", "")),
+    })
+  return notifications, ""
+
+
+def dismiss_server_notification(account, notification_id, passwords):
+  server_url = str(account.get("serverUrl", "")).rstrip("/")
+  if not server_url or not account.get("credentialUser"):
+    return "Nextcloud account details are unavailable"
+  if not re.fullmatch(r"\d{1,12}", str(notification_id)):
+    return "Invalid notification id"
+  endpoint = server_url + "/ocs/v2.php/apps/notifications/api/v2/notifications/" + str(notification_id) + "?format=json"
+  _, error = ocs_json(account, endpoint, passwords, "notification", method="DELETE")
+  return error
+
+
+def fetch_server_quota(account, passwords):
+  server_url = str(account.get("serverUrl", "")).rstrip("/")
+  if not server_url or not account.get("credentialUser"):
+    return None
+  payload, error = ocs_json(account, server_url + "/ocs/v2.php/cloud/user?format=json", passwords, "quota")
+  if error or not isinstance(payload, dict):
+    return None
+  quota = payload.get("ocs", {}).get("data", {}).get("quota", {})
+  if not isinstance(quota, dict):
+    return None
+
+  def number(value):
+    try:
+      return float(value)
+    except (TypeError, ValueError):
+      return 0.0
+
+  return {
+    "usedBytes": max(0.0, number(quota.get("used"))),
+    "totalBytes": number(quota.get("total")),
+    "freeBytes": number(quota.get("free")),
+    "relative": max(0.0, min(100.0, number(quota.get("relative")))),
+  }
+
+
+CLOUD_PROVIDER_SERVICE = "com.nextcloudgmbh.Nextcloud"
+CLOUD_PROVIDER_ACCOUNT = "/com/nextcloudgmbh/Nextcloud/Folder/0"
+
+
+def pause_action_state():
+  code, output = command_output([
+    "busctl", "--user", "--auto-start=no", "call",
+    CLOUD_PROVIDER_SERVICE, CLOUD_PROVIDER_ACCOUNT,
+    "org.gtk.Actions", "Describe", "s", "pause",
+  ])
+  if code != 0:
+    return None
+  try:
+    tokens = shlex.split(output)
+  except ValueError:
+    return None
+  if len(tokens) >= 2 and tokens[-2] == "b":
+    return tokens[-1] == "true"
+  return None
+
+
+def set_sync_paused(paused):
+  code, _ = command_output([
+    "busctl", "--user", "--auto-start=no", "call",
+    CLOUD_PROVIDER_SERVICE, CLOUD_PROVIDER_ACCOUNT,
+    "org.gtk.Actions", "SetState", "sva{sv}",
+    "pause", "b", "true" if paused else "false", "0",
+  ])
+  return code == 0
 
 
 def dbus_status():
+  """Return (statusDetails, status) from the CloudProviders account.
+
+  status follows the CloudProviders enum: 0 invalid, 1 idle, 2 syncing,
+  3 error; None when unavailable.
+  """
   if not shutil.which("busctl"):
-    return ""
+    return "", None
   # --auto-start=no is load-bearing: com.nextcloudgmbh.Nextcloud is a
   # D-Bus activatable name, so a plain call would relaunch a client that
   # is quitting or stopped.
@@ -253,23 +368,92 @@ def dbus_status():
     "org.freedesktop.DBus.ObjectManager", "GetManagedObjects",
   ])
   if code != 0:
-    return ""
+    return "", None
   try:
     tokens = shlex.split(output)
   except ValueError:
-    return ""
+    return "", None
+  details = ""
+  status = None
   for index, token in enumerate(tokens):
-    if token == "StatusDetails" and index + 2 < len(tokens) and tokens[index + 1] == "s":
-      return tokens[index + 2]
-  return ""
+    if token == "StatusDetails" and details == "" and index + 2 < len(tokens) and tokens[index + 1] == "s":
+      details = tokens[index + 2]
+    elif token == "Status" and status is None and index + 2 < len(tokens) and tokens[index + 1] == "i":
+      try:
+        status = int(tokens[index + 2])
+      except ValueError:
+        pass
+  return details, status
+
+
+def notify_sync_error(error, details):
+  state_path = Path.home() / ".local" / "state" / "omarchy" / "thefreshoffice.nextcloud" / "sync-error.json"
+  previous = False
+  try:
+    previous = json.loads(state_path.read_text(encoding="utf-8")).get("error") is True
+  except (OSError, ValueError, TypeError, json.JSONDecodeError):
+    pass
+  if error == previous:
+    return
+  try:
+    state_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    state_path.write_text(json.dumps({"error": error, "changedTs": int(time.time())}) + "\n", encoding="utf-8")
+  except OSError:
+    pass
+  if error and shutil.which("notify-send"):
+    command_output([
+      "notify-send", "--app-name=Nextcloud", "--icon=Nextcloud", "--urgency=critical",
+      "Nextcloud sync error", html.escape(str(details or "Synchronization is failing")),
+    ], timeout=2)
+
+
+def socket_file_statuses(paths):
+  """Ask the client's local socket for per-file sync states (OK/SYNC/NEW/...)."""
+  statuses = {}
+  runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "/run/user/" + str(os.getuid()))
+  socket_path = os.path.join(runtime_dir, "Nextcloud", "socket")
+  if not paths or not os.path.exists(socket_path):
+    return statuses
+  clean_paths = [path for path in paths if "\n" not in path]
+  try:
+    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    connection.settimeout(2)
+    connection.connect(socket_path)
+    for path in clean_paths:
+      connection.sendall(b"RETRIEVE_FILE_STATUS:" + path.encode("utf-8") + b"\n")
+    expected = set(clean_paths)
+    buffer = b""
+    deadline = time.time() + 2
+    while expected and time.time() < deadline:
+      try:
+        chunk = connection.recv(65536)
+      except socket.timeout:
+        break
+      if not chunk:
+        break
+      buffer += chunk
+      while b"\n" in buffer:
+        line, buffer = buffer.split(b"\n", 1)
+        parts = line.decode("utf-8", "replace").split(":", 2)
+        if len(parts) == 3 and parts[0] == "STATUS" and parts[2] in expected:
+          statuses[parts[2]] = parts[1]
+          expected.discard(parts[2])
+    connection.close()
+  except OSError:
+    pass
+  return statuses
+
+
+CONFLICT_PATTERN = re.compile(r"\(conflicted copy [^)]*\)|_conflict-")
 
 
 def scan_files(root_path, limit):
   total = 0
   counter = 0
   recent = []
+  conflicts = []
   if not root_path or not Path(root_path).is_dir():
-    return total, recent
+    return total, recent, conflicts
   try:
     for root, dirs, files in os.walk(root_path):
       dirs[:] = [name for name in dirs if not os.path.islink(os.path.join(root, name)) and name != ".sync_journal.db"]
@@ -287,6 +471,8 @@ def scan_files(root_path, limit):
         rel = os.path.relpath(file_path, root_path)
         folder = os.path.dirname(rel)
         row = {"name": name, "path": file_path, "folder": "/" if folder in ("", ".") else folder, "modifiedTs": int(stat.st_mtime), "sizeBytes": stat.st_size}
+        if CONFLICT_PATTERN.search(name) and len(conflicts) < 20:
+          conflicts.append(row)
         counter += 1
         entry = (row["modifiedTs"], counter, row)
         if len(recent) < limit:
@@ -295,23 +481,44 @@ def scan_files(root_path, limit):
           heapq.heappushpop(recent, entry)
   except OSError:
     pass
-  return total, [entry[2] for entry in sorted(recent, reverse=True)]
+  conflicts.sort(key=lambda row: row["modifiedTs"], reverse=True)
+  return total, [entry[2] for entry in sorted(recent, reverse=True)], conflicts
 
 
-def notify_new_activity(files):
+def notify_new_activity(files, conflicts):
   state_path = Path.home() / ".local" / "state" / "omarchy" / "thefreshoffice.nextcloud" / "activity.json"
   newest = max((int(row.get("modifiedTs", 0)) for row in files), default=0)
   previous = 0
+  known_conflicts = None
   try:
-    previous = int(json.loads(state_path.read_text(encoding="utf-8")).get("lastModifiedTs", 0))
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    previous = int(state.get("lastModifiedTs", 0))
+    raw_known = state.get("knownConflicts", [])
+    known_conflicts = [str(path) for path in raw_known] if isinstance(raw_known, list) else []
   except (OSError, ValueError, TypeError, json.JSONDecodeError):
     pass
+  conflict_paths = [str(row.get("path", "")) for row in conflicts]
   try:
     state_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    state_path.write_text(json.dumps({"lastModifiedTs": newest, "checkedTs": int(time.time())}) + "\n", encoding="utf-8")
+    state_path.write_text(json.dumps({"lastModifiedTs": newest, "checkedTs": int(time.time()), "knownConflicts": conflict_paths}) + "\n", encoding="utf-8")
   except OSError:
     pass
-  if previous <= 0 or newest <= previous or not shutil.which("notify-send"):
+  if not shutil.which("notify-send"):
+    return
+  # Only alert about conflicts that appeared since a previously recorded scan;
+  # the first scan just records the baseline.
+  if known_conflicts is not None:
+    fresh = [row for row in conflicts if str(row.get("path", "")) not in known_conflicts]
+    if fresh:
+      if len(fresh) == 1:
+        conflict_body = str(fresh[0].get("name", "A file has a sync conflict"))
+      else:
+        conflict_body = f"{len(fresh)} files have sync conflicts"
+      command_output([
+        "notify-send", "--app-name=Nextcloud", "--icon=Nextcloud", "--urgency=critical",
+        "Nextcloud sync conflict", html.escape(conflict_body),
+      ], timeout=2)
+  if previous <= 0 or newest <= previous:
     return
   changed = [row for row in files if int(row.get("modifiedTs", 0)) > previous]
   if not changed:
@@ -332,42 +539,97 @@ def main():
       return
     print("Could not find the Nextcloud Settings tray action", file=sys.stderr)
     raise SystemExit(1)
+  if len(sys.argv) > 1 and sys.argv[1] in ("--pause", "--resume"):
+    if set_sync_paused(sys.argv[1] == "--pause"):
+      return
+    print("Could not change the Nextcloud sync state", file=sys.stderr)
+    raise SystemExit(1)
+  if len(sys.argv) > 1 and sys.argv[1] == "--file-status":
+    print(json.dumps({"ok": True, "statuses": socket_file_statuses(sys.argv[2:])}))
+    return
+  if len(sys.argv) > 2 and sys.argv[1] == "--dismiss-notification":
+    account = read_account()
+    error = dismiss_server_notification(account, sys.argv[2], keyring_passwords(account))
+    if not error:
+      return
+    print(error, file=sys.stderr)
+    raise SystemExit(1)
   try:
-    arguments = [value for value in sys.argv[1:] if value not in ("--notify", "--activities", "--files")]
+    arguments = [value for value in sys.argv[1:] if value not in ("--notify", "--activities", "--files", "--notifications")]
     limit = max(1, min(100, int(arguments[0]))) if arguments else 20
   except ValueError:
     limit = 20
   if "--activities" in sys.argv:
     account = read_account()
-    activities, activity_error = fetch_server_activity(account, limit) if client_running() else ([], "Nextcloud Desktop is stopped")
-    print(json.dumps({"ok": True, "activities": activities, "activityError": activity_error}))
+    quota = None
+    if client_running():
+      passwords = keyring_passwords(account)
+      activities, activity_error = fetch_server_activity(account, limit, passwords)
+      if not activity_error:
+        quota = fetch_server_quota(account, passwords)
+    else:
+      activities, activity_error = [], "Nextcloud Desktop is stopped"
+    payload = {"ok": True, "activities": activities, "activityError": activity_error}
+    if quota is not None:
+      payload["quota"] = quota
+    print(json.dumps(payload))
+    return
+  if "--notifications" in sys.argv:
+    account = read_account()
+    quota = None
+    if client_running():
+      passwords = keyring_passwords(account)
+      notifications, notification_error = fetch_server_notifications(account, limit, passwords)
+      if not notification_error:
+        quota = fetch_server_quota(account, passwords)
+    else:
+      notifications, notification_error = [], "Nextcloud Desktop is stopped"
+    payload = {"ok": True, "notifications": notifications, "notificationError": notification_error}
+    if quota is not None:
+      payload["quota"] = quota
+    print(json.dumps(payload))
     return
   if "--files" in sys.argv:
     account = read_account()
     account_path = account.get("accountPath", "")
     authenticated = bool(account.get("serverUrl")) and Path(account_path).is_dir()
-    used, files = scan_files(account_path, limit) if authenticated else (0, [])
+    used, files, conflicts = scan_files(account_path, limit) if authenticated else (0, [], [])
+    statuses = socket_file_statuses([row["path"] for row in files]) if files else {}
+    for row in files:
+      row["syncStatus"] = statuses.get(row["path"], "")
     if "--notify" in sys.argv and authenticated:
-      notify_new_activity(files)
-    print(json.dumps({"ok": True, "usedBytes": used, "files": files}))
+      notify_new_activity(files, conflicts)
+    print(json.dumps({"ok": True, "usedBytes": used, "files": files, "conflicts": conflicts}))
     return
   installed = shutil.which("nextcloud") is not None
   running = client_running()
   account = read_account()
   account_path = account.get("accountPath", "")
   authenticated = bool(account.get("serverUrl")) and Path(account_path).is_dir()
-  details = dbus_status() if running else ""
+  details, sync_state = dbus_status() if running else ("", None)
   paused = bool(account.get("paused"))
-  syncing = "sync" in details.lower() and "success" not in details.lower()
+  if running:
+    action_paused = pause_action_state()
+    if action_paused is not None:
+      paused = paused or action_paused
+  if sync_state is not None:
+    syncing = sync_state == 2
+    sync_error = sync_state == 3
+  else:
+    syncing = "sync" in details.lower() and "success" not in details.lower()
+    sync_error = False
+  notify_sync_error(running and sync_error, details)
   if not installed:
     status_text = "Nextcloud Desktop is not installed"
   elif not running:
     status_text = "Nextcloud Desktop is stopped"
+  elif sync_error:
+    status_text = details or "Synchronization error"
   elif paused:
     status_text = "Syncing paused"
   else:
     status_text = details or "Nextcloud Desktop is running"
-  print(json.dumps({"ok": True, "installed": installed, "running": running, "authenticated": authenticated, "syncing": syncing, "statusText": status_text, "accountPath": account_path, "serverUrl": account.get("serverUrl", ""), "displayName": account.get("displayName", "")}))
+  print(json.dumps({"ok": True, "installed": installed, "running": running, "authenticated": authenticated, "syncing": syncing, "syncError": sync_error, "paused": paused, "statusText": status_text, "accountPath": account_path, "serverUrl": account.get("serverUrl", ""), "displayName": account.get("displayName", "")}))
 
 
 if __name__ == "__main__":
