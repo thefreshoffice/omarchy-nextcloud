@@ -9,13 +9,14 @@ folder, Nextcloud Activities, settings, and the configured server.
 ## Requirements
 
 - Omarchy Quattro with the plugin-capable shell
-- Nextcloud Desktop (`nextcloud`)
-- Python 3
-- `busctl`, `gdbus`, and `secret-tool` for the native Settings action and
-  on-demand Activity authentication
-- `notify-send` for notifications delivered through Omarchy's integrated
-  notification daemon, history, and Do Not Disturb handling
-- Nautilus for file and folder actions
+- Nextcloud Desktop (`nextcloud`) — the client this widget monitors and
+  controls. It is detected at runtime: without it the widget still installs
+  and runs, reporting "not installed" until the client is available.
+- Python 3, `busctl`, `gdbus`, `secret-tool`, `notify-send`, and Nautilus —
+  all included in a stock Omarchy install. `secret-tool` and `gdbus` serve
+  the native Settings action and on-demand Activity authentication;
+  `notify-send` delivers notifications through Omarchy's integrated
+  notification daemon, history, and Do Not Disturb handling.
 
 The plugin runs unsandboxed with the current user's permissions and does not
 require root access. To load Activities, its helper reads the matching
@@ -27,6 +28,10 @@ the request; it does not store or print the credential.
 ```sh
 omarchy plugin add https://github.com/thefreshoffice/omarchy-nextcloud.git --enable
 ```
+
+No further setup is required. The widget detects the Nextcloud Desktop
+client automatically and reflects its installed, running, and signed-in
+state; existing client accounts are picked up as-is.
 
 ## Usage
 
