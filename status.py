@@ -2,6 +2,7 @@ import configparser
 import base64
 import datetime
 import heapq
+import html
 import json
 import os
 import re
@@ -127,6 +128,26 @@ def activity_timestamp(value):
     return 0
 
 
+def safe_activity_link(value, server_url):
+  try:
+    server = urllib.parse.urlsplit(str(server_url))
+    link = urllib.parse.urlsplit(urllib.parse.urljoin(str(server_url).rstrip("/") + "/", str(value)))
+  except (TypeError, ValueError):
+    return ""
+  if server.scheme not in ("http", "https") or link.scheme not in ("http", "https"):
+    return ""
+  if server.username or server.password or link.username or link.password:
+    return ""
+  try:
+    server_port = server.port or (443 if server.scheme == "https" else 80)
+    link_port = link.port or (443 if link.scheme == "https" else 80)
+  except ValueError:
+    return ""
+  if link.scheme != server.scheme or link.hostname != server.hostname or link_port != server_port:
+    return ""
+  return link.geturl()
+
+
 def fetch_server_activity(account, limit):
   server_url = str(account.get("serverUrl", "")).rstrip("/")
   user = str(account.get("credentialUser", ""))
@@ -164,7 +185,7 @@ def fetch_server_activity(account, limit):
         "kind": str(row.get("app", "") or row.get("type", "") or "activity"),
         "title": str(row.get("subject", "") or "Nextcloud activity"),
         "detail": str(row.get("message", "") or ""),
-        "link": str(row.get("link", "") or ""),
+        "link": safe_activity_link(row.get("link", ""), server_url),
         "icon": str(row.get("icon", "") or ""),
         "ts": activity_timestamp(row.get("datetime", "")),
       })
@@ -249,7 +270,7 @@ def notify_new_activity(files):
     body = f"{len(changed)} files changed; latest: {changed[0].get('name', 'file')}"
   command_output([
     "notify-send", "--app-name=Nextcloud", "--icon=Nextcloud", "--urgency=normal",
-    "Nextcloud activity", body,
+    "Nextcloud activity", html.escape(body),
   ], timeout=2)
 
 

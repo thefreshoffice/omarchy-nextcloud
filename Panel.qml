@@ -49,6 +49,21 @@ Panel {
 
   function closeForPopoutSwitch() { root.close() }
 
+  function webOrigin(value) {
+    var text = String(value || "")
+    if (/[\u0000-\u001f\u007f]/.test(text)) return ""
+    var match = text.match(/^(https?):\/\/([^\/?#]+)(?:[\/?#]|$)/i)
+    if (!match || match[2].indexOf("@") !== -1) return ""
+    return match[1].toLowerCase() + "://" + match[2].toLowerCase()
+  }
+
+  function safeActivityLink(value) {
+    var link = String(value || "")
+    var linkOrigin = webOrigin(link)
+    var serverOrigin = webOrigin(cloud.serverUrl)
+    return linkOrigin !== "" && linkOrigin === serverOrigin ? link : ""
+  }
+
   function selectFile(index) {
     cursorActive = true
     fileIndex = Math.max(0, Math.min(cloud.files.length - 1, index))
@@ -177,6 +192,7 @@ Panel {
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
             wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
           }
 
           RowLayout {
@@ -254,6 +270,7 @@ Panel {
               font.family: root.fontFamily
               font.pixelSize: Style.font.body
               horizontalAlignment: Text.AlignHCenter
+              textFormat: Text.PlainText
             }
 
             Column {
@@ -285,6 +302,7 @@ Panel {
               font.pixelSize: Style.font.body
               horizontalAlignment: Text.AlignHCenter
               wrapMode: Text.WordWrap
+              textFormat: Text.PlainText
             }
 
             Repeater {
@@ -335,8 +353,8 @@ Panel {
       ColumnLayout {
         id: fileContent
         Layout.fillWidth: true; spacing: Style.space(1)
-        Text { Layout.fillWidth: true; text: fileName; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.body; elide: Text.ElideRight }
-        Text { Layout.fillWidth: true; text: Model.fileMeta(file); color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; elide: Text.ElideRight }
+        Text { Layout.fillWidth: true; text: fileName; textFormat: Text.PlainText; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.body; elide: Text.ElideRight }
+        Text { Layout.fillWidth: true; text: Model.fileMeta(file); textFormat: Text.PlainText; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption; elide: Text.ElideRight }
       }
     }
   }
@@ -345,7 +363,8 @@ Panel {
     id: activityRow
     property var activity: null
     property bool expanded: false
-    readonly property bool hasLink: activity && String(activity.link || "") !== ""
+    readonly property string safeLink: activity ? root.safeActivityLink(activity.link) : ""
+    readonly property bool hasLink: safeLink !== ""
     readonly property string summary: {
       if (!activity) return ""
       var title = String(activity.title || "Nextcloud activity")
@@ -362,7 +381,7 @@ Panel {
       enabled: parent.hasLink
       hoverEnabled: true
       cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-      onClicked: Qt.openUrlExternally(String(activity.link))
+      onClicked: if (activityRow.safeLink !== "") Qt.openUrlExternally(activityRow.safeLink)
     }
 
     RowLayout {
@@ -394,6 +413,7 @@ Panel {
           font.family: root.fontFamily
           font.pixelSize: Style.font.body
           wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
           maximumLineCount: activityRow.expanded ? 100 : 2
           elide: activityRow.expanded ? Text.ElideNone : Text.ElideRight
         }
@@ -440,6 +460,6 @@ Panel {
     spacing: Style.space(8)
     Text { text: parent.label; color: root.foreground; opacity: 0.6; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall }
     Item { width: Math.max(0, parent.width - parent.children[0].implicitWidth - parent.children[2].implicitWidth - parent.spacing * 2); height: 1 }
-    Text { text: parent.value; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall; elide: Text.ElideMiddle; width: Math.min(implicitWidth, parent.width * 0.65) }
+    Text { text: parent.value; textFormat: Text.PlainText; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall; elide: Text.ElideMiddle; width: Math.min(implicitWidth, parent.width * 0.65) }
   }
 }
