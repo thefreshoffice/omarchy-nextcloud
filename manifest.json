@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "thefreshoffice.nextcloud",
   "name": "Nextcloud",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "author": "Michael de By",
   "license": "MIT",
   "description": "Nextcloud Desktop status, activity notifications, quick actions, and recent synced files.",
@@ -16,7 +16,8 @@
     "defaultSection": "right",
     "defaults": {
       "refreshIntervalSec": 30,
-      "notificationsEnabled": true
+      "notificationsEnabled": true,
+      "storageBudgetGb": 0
     },
     "schema": [
       {
@@ -34,6 +35,16 @@
         "label": "Activity notifications",
         "defaultValue": true,
         "description": "Notify about newly modified files in the local Nextcloud folder."
+      },
+      {
+        "key": "storageBudgetGb",
+        "type": "integer",
+        "label": "Storage meter capacity (GB)",
+        "min": 0,
+        "max": 1000000,
+        "step": 10,
+        "defaultValue": 0,
+        "description": "Capacity for the server storage meter when the server reports no quota or free space. 0 hides the meter for unlimited accounts."
       }
     ]
   }
