@@ -25,6 +25,29 @@ def command_output(command, timeout=4):
   return completed.returncode, (completed.stdout + completed.stderr).strip()
 
 
+def find_menu_item(service, menu_path, label):
+  code, output = command_output([
+    "busctl", "--user", "call", service, menu_path,
+    "com.canonical.dbusmenu", "GetLayout", "iias", "--", "0", "-1", "0",
+  ])
+  if code != 0:
+    return None
+  try:
+    tokens = shlex.split(output)
+  except ValueError:
+    return None
+  wanted = label.casefold()
+  item_id = None
+  for index, token in enumerate(tokens):
+    if token == "(ia{sv}av)" and index + 1 < len(tokens):
+      item_id = tokens[index + 1]
+    elif token == "label" and item_id is not None and index + 2 < len(tokens) and tokens[index + 1] == "s":
+      text = tokens[index + 2].replace("&", "").replace("_", "").strip().casefold()
+      if text == wanted:
+        return item_id
+  return None
+
+
 def open_settings():
   code, output = command_output([
     "busctl", "--user", "get-property", "org.kde.StatusNotifierWatcher",
@@ -52,10 +75,13 @@ def open_settings():
     if menu_code != 0 or len(menu_tokens) < 2:
       continue
     menu_path = menu_tokens[1]
+    settings_id = find_menu_item(service, menu_path, "Settings")
+    if settings_id is None:
+      return False
     event_code, _ = command_output([
       "gdbus", "call", "--session", "--dest", service,
       "--object-path", menu_path, "--method", "com.canonical.dbusmenu.Event",
-      "10", "clicked", "<0>", "0",
+      settings_id, "clicked", "<0>", "0",
     ])
     return event_code == 0
   return False
@@ -216,22 +242,26 @@ def fetch_server_activity(account, limit):
 
 
 def dbus_status():
-  if not shutil.which("gdbus"):
+  if not shutil.which("busctl"):
     return ""
+  # --auto-start=no is load-bearing: com.nextcloudgmbh.Nextcloud is a
+  # D-Bus activatable name, so a plain call would relaunch a client that
+  # is quitting or stopped.
   code, output = command_output([
-    "gdbus", "call", "--session", "--dest", "com.nextcloudgmbh.Nextcloud",
-    "--object-path", "/com/nextcloudgmbh/Nextcloud",
-    "--method", "org.freedesktop.DBus.ObjectManager.GetManagedObjects",
+    "busctl", "--user", "--auto-start=no", "call",
+    "com.nextcloudgmbh.Nextcloud", "/com/nextcloudgmbh/Nextcloud",
+    "org.freedesktop.DBus.ObjectManager", "GetManagedObjects",
   ])
   if code != 0:
     return ""
-  marker = "'StatusDetails': <'"
-  start = output.find(marker)
-  if start < 0:
+  try:
+    tokens = shlex.split(output)
+  except ValueError:
     return ""
-  start += len(marker)
-  end = output.find("'>", start)
-  return output[start:end] if end >= 0 else ""
+  for index, token in enumerate(tokens):
+    if token == "StatusDetails" and index + 2 < len(tokens) and tokens[index + 1] == "s":
+      return tokens[index + 2]
+  return ""
 
 
 def scan_files(root_path, limit):
