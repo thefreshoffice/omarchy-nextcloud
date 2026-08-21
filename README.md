@@ -16,8 +16,10 @@ folder, Nextcloud Activities, settings, and the configured server.
   notification daemon, history, and Do Not Disturb handling
 - Nautilus for file and folder actions
 
-The plugin runs unsandboxed with the current user's permissions. It does not
-require root access and does not handle Nextcloud credentials.
+The plugin runs unsandboxed with the current user's permissions and does not
+require root access. To load Activities, its helper reads the matching
+Nextcloud Desktop credential from the system keyring only for the duration of
+the request; it does not store or print the credential.
 
 ## Install
 
@@ -36,6 +38,16 @@ omarchy plugin add https://github.com/thefreshoffice/omarchy-nextcloud.git --ena
 - **Activities** displays the authenticated Nextcloud server activity feed
   directly in the widget. The existing desktop-client credential is read from
   the system keyring at request time and is never stored by this plugin.
+
+## API security
+
+Nextcloud app passwords are independently revocable, but Nextcloud does not
+currently offer endpoint-level scopes for them. The plugin therefore enforces
+least privilege locally: it selects only the configured account's keyring
+entry, sends only `GET` requests to the fixed Activity API v2 endpoint, refuses
+redirects, limits responses to 1 MiB of JSON, and retains only the activity
+fields displayed by the panel. Activity links are limited to HTTP(S) URLs on
+the configured Nextcloud server origin.
 
 The helper stores only an activity timestamp under
 `~/.local/state/omarchy/thefreshoffice.nextcloud/` to avoid repeating notifications.

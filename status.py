@@ -85,8 +85,12 @@ def read_account():
   }
 
 
-def keyring_passwords():
+def keyring_passwords(account):
   if not shutil.which("secret-tool") or not shutil.which("busctl"):
+    return []
+  server_url = str(account.get("serverUrl", "")).rstrip("/")
+  credential_user = str(account.get("credentialUser", ""))
+  if not server_url or not credential_user:
     return []
   code, tree = command_output(["busctl", "--user", "tree", "org.freedesktop.secrets", "--list"])
   if code != 0:
@@ -111,6 +115,12 @@ def keyring_passwords():
     server_key = attributes.get("server", "")
     user_key = attributes.get("user", "")
     if not server_key or not user_key:
+      continue
+    expected_prefixes = (
+      credential_user + ":" + server_url + "/:",
+      credential_user + "_app-password:" + server_url + "/:",
+    )
+    if server_key != "Nextcloud" or not user_key.startswith(expected_prefixes):
       continue
     secret_code, password = command_output([
       "secret-tool", "lookup", "server", server_key, "user", user_key,
@@ -148,6 +158,11 @@ def safe_activity_link(value, server_url):
   return link.geturl()
 
 
+class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+  def redirect_request(self, request, fp, code, message, headers, new_url):
+    return None
+
+
 def fetch_server_activity(account, limit):
   server_url = str(account.get("serverUrl", "")).rstrip("/")
   user = str(account.get("credentialUser", ""))
@@ -156,17 +171,24 @@ def fetch_server_activity(account, limit):
   endpoint = server_url + "/ocs/v2.php/apps/activity/api/v2/activity?" + urllib.parse.urlencode({
     "format": "json", "limit": limit, "sort": "desc",
   })
-  for password in keyring_passwords():
+  opener = urllib.request.build_opener(NoRedirectHandler())
+  for password in keyring_passwords(account):
     token = base64.b64encode((user + ":" + password).encode("utf-8")).decode("ascii")
-    request = urllib.request.Request(endpoint, headers={
+    request = urllib.request.Request(endpoint, method="GET", headers={
       "Accept": "application/json",
       "Authorization": "Basic " + token,
       "OCS-APIRequest": "true",
       "User-Agent": "Omarchy-Nextcloud-Plugin/1.0",
     })
     try:
-      with urllib.request.urlopen(request, timeout=8) as response:
-        payload = json.load(response)
+      with opener.open(request, timeout=8) as response:
+        content_type = response.headers.get_content_type()
+        if content_type != "application/json":
+          return [], "Nextcloud returned an unexpected activity response"
+        raw_payload = response.read(1024 * 1024 + 1)
+        if len(raw_payload) > 1024 * 1024:
+          return [], "Nextcloud activity response was too large"
+        payload = json.loads(raw_payload)
     except urllib.error.HTTPError as error:
       if error.code == 401:
         continue
