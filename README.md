@@ -11,7 +11,8 @@ folder, Nextcloud Activities, settings, and the configured server.
 - Omarchy Quattro with the plugin-capable shell
 - Nextcloud Desktop (`nextcloud`)
 - Python 3
-- `busctl` and `gdbus` for the native Settings action
+- `busctl`, `gdbus`, and `secret-tool` for the native Settings action and
+  on-demand Activity authentication
 - `notify-send` for notifications delivered through Omarchy's integrated
   notification daemon, history, and Do Not Disturb handling
 - Nautilus for file and folder actions
@@ -39,6 +40,9 @@ omarchy plugin add https://github.com/thefreshoffice/omarchy-nextcloud.git --ena
   directly in the widget. The existing desktop-client credential is read from
   the system keyring only when this tab needs fresh data and is never stored by
   this plugin. Periodic local-status polling does not access the keyring.
+- Local-file scanning runs when Recent changes needs fresh data and at most once
+  every five minutes for notifications; the 30-second status poll does not scan
+  the synchronized folder.
 
 ## API security
 

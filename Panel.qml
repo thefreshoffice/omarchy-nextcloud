@@ -27,9 +27,14 @@ Panel {
   readonly property color iconColor: cloud.active ? foreground : dim
   readonly property string toggleHint: cloud.active ? "Stop Nextcloud client" : "Start Nextcloud client"
 
+  function plainStatus(value) {
+    return String(value || "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/</g, "‹").replace(/>/g, "›").replace(/&/g, "＆")
+  }
+
   function open() {
     root.controller.show()
     cloud.refresh()
+    if (root.activityView === "recent") cloud.refreshFiles(false, false)
     if (root.activityView === "activities") cloud.refreshActivities(false)
   }
 
@@ -53,6 +58,7 @@ Panel {
   function refreshVisible() {
     cloud.refresh()
     if (root.activityView === "activities") cloud.refreshActivities(true)
+    else cloud.refreshFiles(true, false)
   }
 
   function webOrigin(value) {
@@ -87,6 +93,7 @@ Panel {
     cursorActive = false
     panelFlick.contentY = 0
     cloud.refresh()
+    if (root.activityView === "recent") cloud.refreshFiles(false, false)
     if (root.activityView === "activities") cloud.refreshActivities(false)
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
@@ -94,6 +101,16 @@ Panel {
   Service {
     id: cloud
     settings: root.settings
+  }
+
+  Connections {
+    target: cloud
+    function onAuthenticatedChanged() {
+      if (cloud.authenticated && root.opened && root.activityView === "recent") cloud.refreshFiles(false, false)
+    }
+    function onRunningChanged() {
+      if (cloud.running && root.opened && root.activityView === "activities") cloud.refreshActivities(false)
+    }
   }
 
   KeyboardPanel {
@@ -149,7 +166,7 @@ Panel {
               id: hero
               width: parent.width
               title: "Nextcloud"
-              meta: cloud.active ? cloud.statusText : "Client stopped"
+              meta: cloud.active ? root.plainStatus(cloud.statusText) : "Client stopped"
               foreground: root.foreground
               fontFamily: root.fontFamily
               iconOpacity: cloud.active ? 1.0 : 0.5
@@ -208,7 +225,7 @@ Panel {
 
             QuickAction { label: "Folder"; iconText: "󰉋"; enabled: cloud.authenticated; onTriggered: cloud.openFolder() }
             QuickAction { label: "Settings"; iconText: "󰒓"; enabled: cloud.running; onTriggered: cloud.openSettings() }
-            QuickAction { label: "Web"; iconText: "󰖟"; enabled: cloud.serverUrl !== ""; onTriggered: cloud.openServer() }
+            QuickAction { label: "Web"; iconText: "󰖟"; enabled: cloud.safeServerUrl !== ""; onTriggered: cloud.openServer() }
             QuickAction { label: "Refresh"; iconText: "󰑐"; enabled: !cloud.busy; onTriggered: root.refreshVisible() }
           }
 
@@ -242,6 +259,7 @@ Panel {
               verticalPadding: Style.spacing.controlPaddingY
               onClicked: {
                 root.activityView = "recent"
+                cloud.refreshFiles(false, false)
                 panelFlick.contentY = 0
               }
             }
@@ -272,7 +290,7 @@ Panel {
             Text {
               visible: cloud.files.length === 0
               width: parent.width
-              text: cloud.refreshing ? "Checking Nextcloud activity…" : "No recent activity found."
+              text: cloud.fileRefreshing ? "Checking Nextcloud activity…" : "No recent activity found."
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.body

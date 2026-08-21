@@ -14,6 +14,8 @@ Item {
   property bool refreshing: false
   property bool activityRefreshing: false
   property double activitiesFetchedAt: 0
+  property bool fileRefreshing: false
+  property double filesFetchedAt: 0
   property string statusText: "Checking…"
   property string accountPath: ""
   property string serverUrl: ""
@@ -26,9 +28,10 @@ Item {
   property string lastError: ""
   readonly property string helperPath: Model.filePath(Qt.resolvedUrl("status.py"))
   readonly property bool active: _desired === -1 ? running : _desired === 1
-  readonly property bool busy: statusProcess.running || activityProcess.running || controlProcess.running
+  readonly property bool busy: statusProcess.running || activityProcess.running || fileProcess.running || controlProcess.running
   readonly property int refreshIntervalSec: intSetting("refreshIntervalSec", 30, 10, 3600)
   readonly property bool notificationsEnabled: setting("notificationsEnabled", true) === true
+  readonly property string safeServerUrl: safeHttpUrl(serverUrl)
 
   function setting(name, fallback) {
     var value = settings ? settings[name] : undefined
@@ -41,11 +44,17 @@ Item {
     return Math.max(min, Math.min(max, value))
   }
 
+  function safeHttpUrl(value) {
+    var text = String(value || "")
+    if (/[\u0000-\u001f\u007f]/.test(text)) return ""
+    var match = text.match(/^(https?):\/\/([^\/?#]+)(?:[\/?#]|$)/i)
+    return match && match[2].indexOf("@") === -1 ? text : ""
+  }
+
   function refresh() {
     if (statusProcess.running || helperPath === "") return
     refreshing = true
     statusProcess.command = ["python3", helperPath, "20"]
-    if (notificationsEnabled) statusProcess.command.push("--notify")
     statusProcess.running = true
   }
 
@@ -56,6 +65,15 @@ Item {
     activityError = ""
     activityProcess.command = ["python3", helperPath, "20", "--activities"]
     activityProcess.running = true
+  }
+
+  function refreshFiles(force, notify) {
+    if (fileProcess.running || helperPath === "" || !authenticated) return
+    if (!force && filesFetchedAt > 0 && Date.now() - filesFetchedAt < 300000) return
+    fileRefreshing = true
+    fileProcess.command = ["python3", helperPath, "20", "--files"]
+    if (notify) fileProcess.command.push("--notify")
+    fileProcess.running = true
   }
 
   function applyStatus(raw) {
@@ -75,9 +93,15 @@ Item {
     accountPath = String(parsed.accountPath || "")
     serverUrl = String(parsed.serverUrl || "")
     displayName = String(parsed.displayName || "")
+    lastError = ""
+  }
+
+  function applyFiles(raw) {
+    var parsed = Model.parseStatus(raw)
+    if (!parsed.ok) { lastError = parsed.lastError || "Could not scan Nextcloud files"; return }
     usedBytes = Number(parsed.usedBytes || 0)
     files = parsed.files || []
-    lastError = ""
+    filesFetchedAt = Date.now()
   }
 
   function applyActivities(raw) {
@@ -108,7 +132,14 @@ Item {
   }
 
   function startClient() {
-    runControl(["bash", "-lc", "uwsm-app -- nextcloud --background >/dev/null 2>&1 &"], 1)
+    if (!installed || _desired === 1) return
+    _desired = 1
+    actionStatus = "Starting Nextcloud…"
+    lastError = ""
+    Quickshell.execDetached(["uwsm-app", "--", "nextcloud", "--background"])
+    settleTimer.ticks = 0
+    settleTimer.restart()
+    delayedRefresh.restart()
   }
 
   function stopClient() {
@@ -130,7 +161,7 @@ Item {
   }
 
   function openServer() {
-    if (serverUrl) Qt.openUrlExternally(serverUrl)
+    if (safeServerUrl !== "") Qt.openUrlExternally(safeServerUrl)
   }
 
   function openFile(file) {
@@ -145,6 +176,7 @@ Item {
   }
 
   Timer { interval: root.refreshIntervalSec * 1000; repeat: true; running: true; triggeredOnStart: true; onTriggered: root.refresh() }
+  Timer { interval: 300000; repeat: true; running: root.notificationsEnabled; triggeredOnStart: true; onTriggered: root.refreshFiles(false, true) }
   Timer { id: delayedRefresh; interval: 1500; repeat: false; onTriggered: root.refresh() }
   Timer {
     id: settleTimer
@@ -187,6 +219,19 @@ Item {
       root.activityRefreshing = false
       if (exitCode === 0) root.applyActivities(activityOut.text)
       else root.activityError = String(activityErr.text || activityOut.text || "Could not read Nextcloud activities").trim()
+    }
+  }
+
+  Process {
+    id: fileProcess
+    running: false
+    command: []
+    stdout: StdioCollector { id: fileOut; waitForEnd: true }
+    stderr: StdioCollector { id: fileErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      root.fileRefreshing = false
+      if (exitCode === 0) root.applyFiles(fileOut.text)
+      else root.lastError = String(fileErr.text || fileOut.text || "Could not scan Nextcloud files").trim()
     }
   }
 
