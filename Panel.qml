@@ -10,7 +10,7 @@ import "Model.js" as Model
 Panel {
   id: root
   moduleName: "thefreshoffice.nextcloud"
-  ipcTarget: "thefreshoffice.nextcloud.panel"
+  ipcTarget: "thefreshoffice.nextcloud"
   manageIpc: false
 
   property var anchorItem: null
@@ -18,8 +18,14 @@ Panel {
   readonly property var barIdentity: hostWidget || root
   property alias service: cloud
   property int fileIndex: 0
+  property int actionIndex: 0
+  property int activityIndex: 0
   property bool cursorActive: false
+  property string focusSection: "header"
+  property bool _activateByReturn: false
+  property bool refreshHold: false
   property string activityView: "recent"
+  readonly property bool headerHasCursor: cursorActive && focusSection === "header" && cloud.installed
   readonly property color foreground: bar ? bar.foreground : Color.foreground
   readonly property color urgent: bar ? bar.urgent : Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.55)
@@ -76,21 +82,168 @@ Panel {
     return linkOrigin !== "" && linkOrigin === serverOrigin ? link : ""
   }
 
+  function listVisible() {
+    return cloud.authenticated && cloud.active
+  }
+
+  function listCount() {
+    return activityView === "recent" ? cloud.files.length : cloud.activities.length
+  }
+
+  function listIndex() {
+    return activityView === "recent" ? fileIndex : activityIndex
+  }
+
+  function setListIndex(value) {
+    var index = Math.max(0, Math.min(listCount() - 1, value))
+    if (activityView === "recent") fileIndex = index
+    else activityIndex = index
+    scrollCursorIntoView()
+  }
+
   function selectFile(index) {
     cursorActive = true
+    focusSection = "list"
     fileIndex = Math.max(0, Math.min(cloud.files.length - 1, index))
-    if (fileColumn && fileIndex < fileColumn.children.length) {
-      var item = fileColumn.children[fileIndex]
-      Qt.callLater(function() {
-        var point = item.mapToItem(panelFlick.contentItem, 0, 0)
-        if (point.y < panelFlick.contentY) panelFlick.contentY = point.y
-        else if (point.y + item.height > panelFlick.contentY + panelFlick.height) panelFlick.contentY = point.y + item.height - panelFlick.height
-      })
+    scrollCursorIntoView()
+  }
+
+  function selectActivity(index) {
+    cursorActive = true
+    focusSection = "list"
+    activityIndex = Math.max(0, Math.min(cloud.activities.length - 1, index))
+    scrollCursorIntoView()
+  }
+
+  function selectAction(index) {
+    cursorActive = true
+    focusSection = "actions"
+    actionIndex = index
+  }
+
+  function setHeaderCursor() {
+    cursorActive = true
+    focusSection = "header"
+    panelFlick.contentY = 0
+  }
+
+  function actionEnabled(index) {
+    var item = actionRow.children[index]
+    return item ? item.enabled === true : false
+  }
+
+  function firstEnabledAction() {
+    for (var i = 0; i < actionRow.children.length; i++) if (actionEnabled(i)) return i
+    return -1
+  }
+
+  function moveAction(delta) {
+    for (var i = actionIndex + delta; i >= 0 && i < actionRow.children.length; i += delta) {
+      if (actionEnabled(i)) { actionIndex = i; return }
     }
+  }
+
+  function ensureCursor() {
+    if (focusSection === "header" && !cloud.installed) focusSection = "actions"
+    if (focusSection === "list" && (!listVisible() || listCount() === 0)) focusSection = "actions"
+    if (focusSection === "actions" && !actionEnabled(actionIndex)) {
+      var index = firstEnabledAction()
+      if (index !== -1) actionIndex = index
+    }
+    if (fileIndex >= cloud.files.length) fileIndex = Math.max(0, cloud.files.length - 1)
+    if (activityIndex >= cloud.activities.length) activityIndex = Math.max(0, cloud.activities.length - 1)
+  }
+
+  function moveCursor(dx, dy) {
+    ensureCursor()
+    if (dx !== 0) {
+      if (focusSection === "actions") moveAction(dx)
+      else switchView(dx)
+      return
+    }
+    if (dy === 0) return
+    if (focusSection === "header") {
+      if (dy > 0) {
+        if (firstEnabledAction() !== -1) { focusSection = "actions"; actionIndex = firstEnabledAction() }
+        else if (listVisible() && listCount() > 0) { focusSection = "list"; setListIndex(0) }
+      }
+      return
+    }
+    if (focusSection === "actions") {
+      if (dy < 0 && cloud.installed) setHeaderCursor()
+      else if (dy > 0 && listVisible() && listCount() > 0) { focusSection = "list"; setListIndex(0) }
+      return
+    }
+    if (focusSection === "list") {
+      if (dy < 0 && listIndex() === 0) {
+        if (firstEnabledAction() !== -1) { focusSection = "actions"; actionIndex = firstEnabledAction(); panelFlick.contentY = 0 }
+        else if (cloud.installed) setHeaderCursor()
+      } else {
+        setListIndex(listIndex() + dy)
+      }
+    }
+  }
+
+  function switchView(direction) {
+    if (!listVisible()) return
+    var view = direction > 0 ? "activities" : "recent"
+    if (view === activityView) return
+    activityView = view
+    panelFlick.contentY = 0
+    if (view === "recent") cloud.refreshFiles(false, false)
+    else cloud.refreshActivities(false)
+    if (cursorActive && focusSection === "list") {
+      if (listCount() > 0) setListIndex(0)
+      else ensureCursor()
+    }
+  }
+
+  function activateCursor(byReturn) {
+    ensureCursor()
+    if (focusSection === "header") {
+      if (cloud.installed && !cloud.busy) cloud.toggleRunning()
+      return
+    }
+    if (focusSection === "actions") {
+      if (actionEnabled(actionIndex)) actionRow.children[actionIndex].triggered()
+      return
+    }
+    if (focusSection !== "list" || listCount() === 0) return
+    if (activityView === "recent") {
+      cloud.openFile(cloud.files[fileIndex])
+      return
+    }
+    var row = activityRepeater.itemAt(activityIndex)
+    if (!row) return
+    if (byReturn && row.hasLink) row.openLink()
+    else row.toggleExpanded()
+  }
+
+  function scrollItemIntoView(item) {
+    if (!panelFlick || !item) return
+    Qt.callLater(function() {
+      if (!item) return
+      var margin = Style.space(6)
+      var point = item.mapToItem(panelFlick.contentItem, 0, 0)
+      var top = point.y
+      var bottom = top + item.height
+      var viewTop = panelFlick.contentY
+      var viewBottom = viewTop + panelFlick.height
+      var maxY = Math.max(0, panelFlick.contentHeight - panelFlick.height)
+      if (top < viewTop + margin) panelFlick.contentY = Math.max(0, top - margin)
+      else if (bottom > viewBottom - margin) panelFlick.contentY = Math.min(maxY, bottom + margin - panelFlick.height)
+    })
+  }
+
+  function scrollCursorIntoView() {
+    if (focusSection !== "list") return
+    var item = activityView === "recent" ? fileRepeater.itemAt(fileIndex) : activityRepeater.itemAt(activityIndex)
+    if (item) scrollItemIntoView(item)
   }
 
   onOpenedChanged: if (opened) {
     cursorActive = false
+    focusSection = cloud.installed ? "header" : "actions"
     panelFlick.contentY = 0
     cloud.refresh()
     if (root.activityView === "recent") cloud.refreshFiles(false, false)
@@ -110,7 +263,31 @@ Panel {
     }
     function onRunningChanged() {
       if (cloud.running && root.opened && root.activityView === "activities") cloud.refreshActivities(false)
+      if (root.cursorActive) root.ensureCursor()
     }
+    function onFilesChanged() {
+      if (root.cursorActive) root.ensureCursor()
+    }
+    function onActivitiesChanged() {
+      if (root.cursorActive) root.ensureCursor()
+    }
+    function onBusyChanged() {
+      if (cloud.busy) { root.refreshHold = true; refreshRelease.stop() }
+      else refreshRelease.restart()
+    }
+  }
+
+  Timer { id: refreshRelease; interval: 600; onTriggered: root.refreshHold = false }
+
+  IpcHandler {
+    target: root.ipcTarget
+    function open(): void { root.open() }
+    function close(): void { root.close() }
+    function show(): void { root.open() }
+    function hide(): void { root.close() }
+    function toggle(): void { root.toggle() }
+    function refresh(): string { cloud.refresh(); return "ok" }
+    function status(): string { return cloud.statusText }
   }
 
   KeyboardPanel {
@@ -128,11 +305,15 @@ Panel {
       id: keyCatcher
       anchors.fill: parent
       onMoveRequested: function(dx, dy) {
-        if (cloud.files.length === 0) return
-        if (!root.cursorActive) root.selectFile(0)
-        else if (dy !== 0) root.selectFile(root.fileIndex + dy)
+        if (dx !== 0 && (!root.cursorActive || root.focusSection !== "actions")) { root.switchView(dx); return }
+        if (!root.cursorActive) { root.cursorActive = true; root.ensureCursor(); return }
+        root.moveCursor(dx, dy)
       }
-      onActivateRequested: if (root.cursorActive && cloud.files.length > 0) cloud.openFile(cloud.files[root.fileIndex])
+      onReturnRequested: root._activateByReturn = true
+      onActivateRequested: {
+        if (root.cursorActive) root.activateCursor(root._activateByReturn)
+        root._activateByReturn = false
+      }
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(text) {
@@ -195,6 +376,8 @@ Panel {
                     busy: cloud.busy
                     trackHeight: Math.max(24, Math.round(Style.spacing.controlHeight * 0.62))
                     foreground: hero.foreground
+                    hasCursor: root.headerHasCursor
+                    onHovered: function(on) { if (on) root.setHeaderCursor() }
                     onToggled: cloud.toggleRunning()
 
                     PanelToolTip {
@@ -220,13 +403,14 @@ Panel {
           }
 
           RowLayout {
+            id: actionRow
             width: parent.width
             spacing: Style.space(8)
 
-            QuickAction { label: "Folder"; iconText: "󰉋"; enabled: cloud.authenticated; onTriggered: cloud.openFolder() }
-            QuickAction { label: "Settings"; iconText: "󰒓"; enabled: cloud.running; onTriggered: cloud.openSettings() }
-            QuickAction { label: "Web"; iconText: "󰖟"; enabled: cloud.safeServerUrl !== ""; onTriggered: cloud.openServer() }
-            QuickAction { label: "Refresh"; iconText: "󰑐"; enabled: !cloud.busy; onTriggered: root.refreshVisible() }
+            QuickAction { index: 0; label: "Folder"; iconText: "󰉋"; enabled: cloud.authenticated; onTriggered: cloud.openFolder() }
+            QuickAction { index: 1; label: "Settings"; iconText: "󰒓"; enabled: cloud.running; onTriggered: cloud.openSettings() }
+            QuickAction { index: 2; label: "Web"; iconText: "󰖟"; enabled: cloud.safeServerUrl !== ""; onTriggered: cloud.openServer() }
+            QuickAction { index: 3; label: "Refresh"; iconText: "󰑐"; spinning: root.refreshHold; onTriggered: if (!cloud.busy) root.refreshVisible() }
           }
 
           Column {
@@ -305,6 +489,7 @@ Panel {
               spacing: Style.space(6)
 
               Repeater {
+                id: fileRepeater
                 model: cloud.files
                 FileRow { required property var modelData; required property int index; width: fileColumn.width; file: modelData; rowIndex: index }
               }
@@ -331,12 +516,15 @@ Panel {
             }
 
             Repeater {
+              id: activityRepeater
               model: cloud.activities
 
               ActivityRow {
                 required property var modelData
+                required property int index
                 width: parent.width
                 activity: modelData
+                rowIndex: index
               }
             }
           }
@@ -346,19 +534,46 @@ Panel {
   }
 
   component QuickAction: CursorSurface {
+    id: quickAction
     property string label: ""
     property string iconText: ""
+    property int index: 0
+    property bool spinning: false
     signal triggered()
     Layout.fillWidth: true
     implicitHeight: actionColumn.implicitHeight + Style.space(12)
     foreground: root.foreground
-    opacity: enabled ? 1.0 : 0.45
-    MouseArea { anchors.fill: parent; enabled: parent.enabled; hoverEnabled: true; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: parent.triggered() }
+    hasCursor: root.cursorActive && root.focusSection === "actions" && root.actionIndex === index && enabled
+    opacity: enabled || spinning ? 1.0 : 0.45
+    Behavior on opacity { NumberAnimation { duration: 250 } }
+    onSpinningChanged: {
+      if (spinning) { spinSettle.stop(); actionIcon.rotation = 0 }
+      else { settleStep.duration = Math.max(150, Math.round((360 - actionIcon.rotation) * 12.5)); spinSettle.restart() }
+    }
+    MouseArea { anchors.fill: parent; enabled: parent.enabled; hoverEnabled: true; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onEntered: root.selectAction(quickAction.index); onClicked: parent.triggered() }
     Column {
       id: actionColumn
       anchors.centerIn: parent
       spacing: Style.space(2)
-      Text { anchors.horizontalCenter: parent.horizontalCenter; text: iconText; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.icon }
+      Text {
+        id: actionIcon
+        anchors.horizontalCenter: parent.horizontalCenter
+        text: iconText
+        color: root.foreground
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.icon
+        NumberAnimation on rotation {
+          running: quickAction.spinning && root.opened
+          from: 0; to: 360
+          duration: 4500
+          loops: Animation.Infinite
+        }
+        SequentialAnimation {
+          id: spinSettle
+          NumberAnimation { id: settleStep; target: actionIcon; property: "rotation"; to: 360; easing.type: Easing.OutSine }
+          PropertyAction { target: actionIcon; property: "rotation"; value: 0 }
+        }
+      }
       Text { anchors.horizontalCenter: parent.horizontalCenter; text: label; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
     }
   }
@@ -367,7 +582,7 @@ Panel {
     property var file: null
     property int rowIndex: 0
     readonly property string fileName: file ? String(file.name || "Untitled") : "Untitled"
-    hasCursor: root.cursorActive && root.fileIndex === rowIndex
+    hasCursor: root.cursorActive && root.focusSection === "list" && root.activityView === "recent" && root.fileIndex === rowIndex
     foreground: root.foreground
     implicitHeight: fileContent.implicitHeight + Style.spacing.rowPaddingX
     MouseArea { anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onEntered: root.selectFile(rowIndex); onClicked: cloud.openFile(file) }
@@ -387,6 +602,7 @@ Panel {
   component ActivityRow: CursorSurface {
     id: activityRow
     property var activity: null
+    property int rowIndex: 0
     property bool expanded: false
     readonly property string safeLink: activity ? root.safeActivityLink(activity.link) : ""
     readonly property bool hasLink: safeLink !== ""
@@ -397,16 +613,24 @@ Panel {
       return detail === "" ? title : title + "\n" + detail
     }
     foreground: root.foreground
-    hasCursor: (activityMouse.containsMouse && hasLink) || expandMouse.containsMouse
+    hasCursor: root.cursorActive && root.focusSection === "list" && root.activityView === "activities" && root.activityIndex === rowIndex
     implicitHeight: activityContent.implicitHeight + Style.spacing.rowPaddingX
+
+    function openLink() {
+      if (safeLink !== "") Qt.openUrlExternally(safeLink)
+    }
+
+    function toggleExpanded() {
+      expanded = !expanded
+    }
 
     MouseArea {
       id: activityMouse
       anchors.fill: parent
-      enabled: parent.hasLink
       hoverEnabled: true
-      cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-      onClicked: if (activityRow.safeLink !== "") Qt.openUrlExternally(activityRow.safeLink)
+      cursorShape: activityRow.hasLink ? Qt.PointingHandCursor : Qt.ArrowCursor
+      onEntered: root.selectActivity(activityRow.rowIndex)
+      onClicked: activityRow.openLink()
     }
 
     RowLayout {
