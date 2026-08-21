@@ -30,6 +30,7 @@ Panel {
   function open() {
     root.controller.show()
     cloud.refresh()
+    if (root.activityView === "activities") cloud.refreshActivities(false)
   }
 
   function close() {
@@ -48,6 +49,11 @@ Panel {
   }
 
   function closeForPopoutSwitch() { root.close() }
+
+  function refreshVisible() {
+    cloud.refresh()
+    if (root.activityView === "activities") cloud.refreshActivities(true)
+  }
 
   function webOrigin(value) {
     var text = String(value || "")
@@ -81,6 +87,7 @@ Panel {
     cursorActive = false
     panelFlick.contentY = 0
     cloud.refresh()
+    if (root.activityView === "activities") cloud.refreshActivities(false)
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
 
@@ -112,7 +119,7 @@ Panel {
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(text) {
-        if (text === "r" || text === "R") cloud.refresh()
+        if (text === "r" || text === "R") root.refreshVisible()
         else if (text === "o" || text === "O") cloud.openFolder()
         else if (text === "c" || text === "C") cloud.openClient()
       }
@@ -202,7 +209,7 @@ Panel {
             QuickAction { label: "Folder"; iconText: "󰉋"; enabled: cloud.authenticated; onTriggered: cloud.openFolder() }
             QuickAction { label: "Settings"; iconText: "󰒓"; enabled: cloud.running; onTriggered: cloud.openSettings() }
             QuickAction { label: "Web"; iconText: "󰖟"; enabled: cloud.serverUrl !== ""; onTriggered: cloud.openServer() }
-            QuickAction { label: "Refresh"; iconText: "󰑐"; enabled: !cloud.busy; onTriggered: cloud.refresh() }
+            QuickAction { label: "Refresh"; iconText: "󰑐"; enabled: !cloud.busy; onTriggered: root.refreshVisible() }
           }
 
           Column {
@@ -250,7 +257,7 @@ Panel {
               verticalPadding: Style.spacing.controlPaddingY
               onClicked: {
                 root.activityView = "activities"
-                cloud.refresh()
+                cloud.refreshActivities(false)
               }
             }
           }
@@ -296,7 +303,7 @@ Panel {
               width: parent.width
               text: cloud.activityError !== ""
                 ? cloud.activityError
-                : (cloud.refreshing ? "Loading Nextcloud activities…" : "No server activities found.")
+                : (cloud.activityRefreshing ? "Loading Nextcloud activities…" : "No server activities found.")
               color: cloud.activityError !== "" ? root.urgent : root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.body

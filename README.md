@@ -37,17 +37,20 @@ omarchy plugin add https://github.com/thefreshoffice/omarchy-nextcloud.git --ena
 - **Recent changes** shows recently modified local files inside the widget.
 - **Activities** displays the authenticated Nextcloud server activity feed
   directly in the widget. The existing desktop-client credential is read from
-  the system keyring at request time and is never stored by this plugin.
+  the system keyring only when this tab needs fresh data and is never stored by
+  this plugin. Periodic local-status polling does not access the keyring.
 
 ## API security
 
 Nextcloud app passwords are independently revocable, but Nextcloud does not
 currently offer endpoint-level scopes for them. The plugin therefore enforces
 least privilege locally: it selects only the configured account's keyring
-entry, sends only `GET` requests to the fixed Activity API v2 endpoint, refuses
-redirects, limits responses to 1 MiB of JSON, and retains only the activity
-fields displayed by the panel. Activity links are limited to HTTP(S) URLs on
-the configured Nextcloud server origin.
+entry, requests activities only when the Activities tab is opened or manually
+refreshed, caches successful results for five minutes, sends only `GET` requests
+to the fixed Activity API v2 endpoint, refuses redirects, limits responses to 1
+MiB of JSON, and retains only the activity fields displayed by the panel.
+Activity links are limited to HTTP(S) URLs on the configured Nextcloud server
+origin.
 
 The helper stores only an activity timestamp under
 `~/.local/state/omarchy/thefreshoffice.nextcloud/` to avoid repeating notifications.

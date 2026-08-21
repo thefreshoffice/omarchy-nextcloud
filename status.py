@@ -303,10 +303,15 @@ def main():
     print("Could not find the Nextcloud Settings tray action", file=sys.stderr)
     raise SystemExit(1)
   try:
-    arguments = [value for value in sys.argv[1:] if value != "--notify"]
+    arguments = [value for value in sys.argv[1:] if value not in ("--notify", "--activities")]
     limit = max(1, min(100, int(arguments[0]))) if arguments else 20
   except ValueError:
     limit = 20
+  if "--activities" in sys.argv:
+    account = read_account()
+    activities, activity_error = fetch_server_activity(account, limit) if client_running() else ([], "Nextcloud Desktop is stopped")
+    print(json.dumps({"ok": True, "activities": activities, "activityError": activity_error}))
+    return
   installed = shutil.which("nextcloud") is not None
   running = client_running()
   account = read_account()
@@ -324,10 +329,9 @@ def main():
   else:
     status_text = details or "Nextcloud Desktop is running"
   used, files = scan_files(account_path, limit) if authenticated else (0, [])
-  activities, activity_error = fetch_server_activity(account, limit) if authenticated and running else ([], "")
   if "--notify" in sys.argv and authenticated:
     notify_new_activity(files)
-  print(json.dumps({"ok": True, "installed": installed, "running": running, "authenticated": authenticated, "syncing": syncing, "statusText": status_text, "accountPath": account_path, "serverUrl": account.get("serverUrl", ""), "displayName": account.get("displayName", ""), "usedBytes": used, "files": files, "activities": activities, "activityError": activity_error}))
+  print(json.dumps({"ok": True, "installed": installed, "running": running, "authenticated": authenticated, "syncing": syncing, "statusText": status_text, "accountPath": account_path, "serverUrl": account.get("serverUrl", ""), "displayName": account.get("displayName", ""), "usedBytes": used, "files": files}))
 
 
 if __name__ == "__main__":

@@ -12,6 +12,8 @@ Item {
   property bool syncing: false
   property int _desired: -1
   property bool refreshing: false
+  property bool activityRefreshing: false
+  property double activitiesFetchedAt: 0
   property string statusText: "Checking…"
   property string accountPath: ""
   property string serverUrl: ""
@@ -24,7 +26,7 @@ Item {
   property string lastError: ""
   readonly property string helperPath: Model.filePath(Qt.resolvedUrl("status.py"))
   readonly property bool active: _desired === -1 ? running : _desired === 1
-  readonly property bool busy: statusProcess.running || controlProcess.running
+  readonly property bool busy: statusProcess.running || activityProcess.running || controlProcess.running
   readonly property int refreshIntervalSec: intSetting("refreshIntervalSec", 30, 10, 3600)
   readonly property bool notificationsEnabled: setting("notificationsEnabled", true) === true
 
@@ -47,6 +49,15 @@ Item {
     statusProcess.running = true
   }
 
+  function refreshActivities(force) {
+    if (activityProcess.running || helperPath === "" || !running) return
+    if (!force && activitiesFetchedAt > 0 && Date.now() - activitiesFetchedAt < 300000) return
+    activityRefreshing = true
+    activityError = ""
+    activityProcess.command = ["python3", helperPath, "20", "--activities"]
+    activityProcess.running = true
+  }
+
   function applyStatus(raw) {
     var parsed = Model.parseStatus(raw)
     if (!parsed.ok) { lastError = parsed.lastError || "Could not read Nextcloud status"; return }
@@ -66,9 +77,15 @@ Item {
     displayName = String(parsed.displayName || "")
     usedBytes = Number(parsed.usedBytes || 0)
     files = parsed.files || []
+    lastError = ""
+  }
+
+  function applyActivities(raw) {
+    var parsed = Model.parseStatus(raw)
+    if (!parsed.ok) { activityError = parsed.lastError || "Could not read Nextcloud activities"; return }
     activities = parsed.activities || []
     activityError = String(parsed.activityError || "")
-    lastError = ""
+    if (activityError === "") activitiesFetchedAt = Date.now()
   }
 
   function openFolder() {
@@ -157,6 +174,19 @@ Item {
       root.refreshing = false
       if (exitCode === 0) root.applyStatus(statusOut.text)
       else root.lastError = String(statusErr.text || statusOut.text || "Could not read Nextcloud status").trim()
+    }
+  }
+
+  Process {
+    id: activityProcess
+    running: false
+    command: []
+    stdout: StdioCollector { id: activityOut; waitForEnd: true }
+    stderr: StdioCollector { id: activityErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      root.activityRefreshing = false
+      if (exitCode === 0) root.applyActivities(activityOut.text)
+      else root.activityError = String(activityErr.text || activityOut.text || "Could not read Nextcloud activities").trim()
     }
   }
 

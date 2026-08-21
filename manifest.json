@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "thefreshoffice.nextcloud",
   "name": "Nextcloud",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "author": "Michael de By",
   "license": "MIT",
   "description": "Nextcloud Desktop status, activity notifications, quick actions, and recent synced files.",
