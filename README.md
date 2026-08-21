@@ -11,7 +11,8 @@ folder, Nextcloud Activities, settings, and the configured server.
 - Omarchy Quattro with the plugin-capable shell
 - Nextcloud Desktop (`nextcloud`) — the client this widget monitors and
   controls. It is detected at runtime: without it the widget still installs
-  and runs, reporting "not installed" until the client is available.
+  and runs, and the panel offers a one-click install of the
+  `nextcloud-client` package through the Omarchy package manager.
 - Python 3, `busctl`, `gdbus`, `secret-tool`, `notify-send`, and Nautilus —
   all included in a stock Omarchy install. `secret-tool` and `gdbus` serve
   the native Settings action and on-demand Activity authentication;

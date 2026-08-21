@@ -26,6 +26,7 @@ Panel {
   property bool refreshHold: false
   property string activityView: "recent"
   readonly property bool headerHasCursor: cursorActive && focusSection === "header" && cloud.installed
+  readonly property bool installHasCursor: cursorActive && focusSection === "header" && cloud.statusKnown && !cloud.installed
   readonly property color foreground: bar ? bar.foreground : Color.foreground
   readonly property color urgent: bar ? bar.urgent : Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.55)
@@ -144,7 +145,6 @@ Panel {
   }
 
   function ensureCursor() {
-    if (focusSection === "header" && !cloud.installed) focusSection = "actions"
     if (focusSection === "list" && (!listVisible() || listCount() === 0)) focusSection = "actions"
     if (focusSection === "actions" && !actionEnabled(actionIndex)) {
       var index = firstEnabledAction()
@@ -170,14 +170,14 @@ Panel {
       return
     }
     if (focusSection === "actions") {
-      if (dy < 0 && cloud.installed) setHeaderCursor()
+      if (dy < 0) setHeaderCursor()
       else if (dy > 0 && listVisible() && listCount() > 0) { focusSection = "list"; setListIndex(0) }
       return
     }
     if (focusSection === "list") {
       if (dy < 0 && listIndex() === 0) {
         if (firstEnabledAction() !== -1) { focusSection = "actions"; actionIndex = firstEnabledAction(); panelFlick.contentY = 0 }
-        else if (cloud.installed) setHeaderCursor()
+        else setHeaderCursor()
       } else {
         setListIndex(listIndex() + dy)
       }
@@ -201,7 +201,11 @@ Panel {
   function activateCursor(byReturn) {
     ensureCursor()
     if (focusSection === "header") {
-      if (cloud.installed && !cloud.busy) cloud.toggleRunning()
+      if (!cloud.installed) {
+        if (cloud.statusKnown) { cloud.installClient(); root.close() }
+      } else if (!cloud.busy) {
+        cloud.toggleRunning()
+      }
       return
     }
     if (focusSection === "actions") {
@@ -243,7 +247,7 @@ Panel {
 
   onOpenedChanged: if (opened) {
     cursorActive = false
-    focusSection = cloud.installed ? "header" : "actions"
+    focusSection = "header"
     panelFlick.contentY = 0
     cloud.refresh()
     if (root.activityView === "recent") cloud.refreshFiles(false, false)
@@ -388,6 +392,41 @@ Panel {
                   }
                 }
               }
+            }
+          }
+
+          Column {
+            visible: cloud.statusKnown && !cloud.installed
+            width: parent.width
+            spacing: Style.space(6)
+
+            Text {
+              width: parent.width
+              text: "Nextcloud Desktop is not installed."
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              wrapMode: Text.WordWrap
+            }
+
+            Button {
+              text: "Install Nextcloud Desktop"
+              iconText: "󰇚"
+              bordered: true
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              hasCursor: root.installHasCursor
+              onHovered: function(on) { if (on) root.setHeaderCursor() }
+              onClicked: { cloud.installClient(); root.close() }
+            }
+
+            Text {
+              width: parent.width
+              text: "Installs the nextcloud-client package with the Omarchy package manager in a floating terminal, then starts the client."
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
             }
           }
 

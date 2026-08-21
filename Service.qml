@@ -6,6 +6,7 @@ import "Model.js" as Model
 Item {
   id: root
   property var settings: ({})
+  property bool statusKnown: false
   property bool installed: false
   property bool running: false
   property bool authenticated: false
@@ -79,6 +80,7 @@ Item {
   function applyStatus(raw) {
     var parsed = Model.parseStatus(raw)
     if (!parsed.ok) { lastError = parsed.lastError || "Could not read Nextcloud status"; return }
+    statusKnown = true
     installed = parsed.installed === true
     running = parsed.running === true
     if (_desired !== -1 && running === (_desired === 1)) {
@@ -114,6 +116,12 @@ Item {
 
   function openFolder() {
     if (accountPath) Quickshell.execDetached(["uwsm-app", "--", "nautilus", accountPath])
+  }
+
+  function installClient() {
+    if (installed) return
+    Quickshell.execDetached(["omarchy-install-and-launch", "Nextcloud", "nextcloud-client", "com.nextcloud.desktopclient.nextcloud"])
+    delayedRefresh.restart()
   }
 
   function openClient() {
