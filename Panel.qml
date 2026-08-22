@@ -155,11 +155,6 @@ Panel {
     conflictIndex = Math.max(0, Math.min(visibleConflicts.length - 1, index))
   }
 
-  function selectAdvanced() {
-    cursorActive = true
-    focusSection = "advanced"
-  }
-
   onAdvancedOpenChanged: {
     panelFlick.contentY = 0
     if (cursorActive) ensureCursor()
@@ -199,7 +194,6 @@ Panel {
     // the empty tab with no way back.
     if (focusSection === "list" && !listVisible()) focusSection = "actions"
     if (focusSection === "conflicts" && cloud.conflicts.length === 0) focusSection = "actions"
-    if (focusSection === "advanced" && !(cloud.authenticated && cloud.active)) focusSection = "actions"
     if (focusSection === "actions" && !actionEnabled(actionIndex)) {
       var index = firstEnabledAction()
       if (index !== -1) actionIndex = index
@@ -230,18 +224,7 @@ Panel {
       if (dy < 0) setHeaderCursor()
       else if (dy > 0) {
         if (cloud.conflicts.length > 0) selectConflict(0)
-        else if (cloud.authenticated && cloud.active) selectAdvanced()
-      }
-      return
-    }
-    if (focusSection === "advanced") {
-      if (dy < 0) {
-        if (cloud.conflicts.length > 0) selectConflict(visibleConflicts.length - 1)
-        else if (firstEnabledAction() !== -1) { focusSection = "actions"; actionIndex = firstEnabledAction() }
-        else setHeaderCursor()
-      } else if (listVisible()) {
-        focusSection = "list"
-        setListIndex(0)
+        else if (listVisible()) { focusSection = "list"; setListIndex(0) }
       }
       return
     }
@@ -250,7 +233,7 @@ Panel {
         if (firstEnabledAction() !== -1) { focusSection = "actions"; actionIndex = firstEnabledAction(); panelFlick.contentY = 0 }
         else setHeaderCursor()
       } else if (dy > 0 && conflictIndex >= visibleConflicts.length - 1) {
-        if (cloud.authenticated && cloud.active) selectAdvanced()
+        if (listVisible()) { focusSection = "list"; setListIndex(0) }
       } else {
         selectConflict(conflictIndex + dy)
       }
@@ -258,8 +241,7 @@ Panel {
     }
     if (focusSection === "list") {
       if (dy < 0 && listIndex() === 0) {
-        if (cloud.authenticated && cloud.active) selectAdvanced()
-        else if (visibleConflicts.length > 0) selectConflict(visibleConflicts.length - 1)
+        if (visibleConflicts.length > 0) selectConflict(visibleConflicts.length - 1)
         else if (firstEnabledAction() !== -1) { focusSection = "actions"; actionIndex = firstEnabledAction(); panelFlick.contentY = 0 }
         else setHeaderCursor()
       } else {
@@ -297,10 +279,6 @@ Panel {
     }
     if (focusSection === "actions") {
       if (actionEnabled(actionIndex)) actionRow.children[actionIndex].triggered()
-      return
-    }
-    if (focusSection === "advanced") {
-      advancedOpen = !advancedOpen
       return
     }
     if (focusSection === "conflicts") {
@@ -599,7 +577,13 @@ Panel {
             spacing: Style.space(8)
 
             QuickAction { index: 0; label: "Folder"; iconText: "󰉋"; enabled: cloud.authenticated; onTriggered: cloud.openFolder() }
-            QuickAction { index: 1; label: "Advanced"; iconText: "󰒓"; enabled: cloud.authenticated; onTriggered: root.advancedOpen = !root.advancedOpen }
+            QuickAction {
+              index: 1
+              label: root.advancedOpen ? "Back" : "Advanced"
+              iconText: root.advancedOpen ? "󰅁" : "󰒓"
+              enabled: cloud.authenticated
+              onTriggered: root.advancedOpen = !root.advancedOpen
+            }
             QuickAction { index: 2; label: "Web"; iconText: "󰖟"; enabled: cloud.safeServerUrl !== ""; onTriggered: cloud.openServer() }
             QuickAction { index: 3; label: "Refresh"; iconText: "󰑐"; spinning: root.refreshHold; onTriggered: if (!cloud.busy) root.refreshVisible() }
           }
@@ -682,53 +666,6 @@ Panel {
                 }
               }
             }
-          }
-
-          Column {
-            visible: cloud.authenticated && cloud.active
-            width: parent.width
-            spacing: Style.spacing.labelGap
-
-            CursorSurface {
-              id: advancedHeader
-              width: parent.width
-              implicitHeight: advancedLabel.implicitHeight + Style.space(8)
-              foreground: root.foreground
-              hasCursor: root.cursorActive && root.focusSection === "advanced"
-
-              MouseArea {
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onEntered: root.selectAdvanced()
-                onClicked: root.advancedOpen = !root.advancedOpen
-              }
-
-              Row {
-                id: advancedLabel
-                anchors.left: parent.left
-                anchors.leftMargin: Style.space(10)
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Style.space(6)
-
-                Text {
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: root.advancedOpen ? "󰅀" : "󰅂"
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                }
-
-                Text {
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: "Advanced"
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                }
-              }
-            }
-
           }
 
           PanelSeparator { visible: cloud.authenticated && cloud.active; foreground: root.foreground }
