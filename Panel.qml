@@ -576,16 +576,17 @@ Panel {
             width: parent.width
             spacing: Style.space(8)
 
-            QuickAction { index: 0; label: "Folder"; iconText: "󰉋"; enabled: cloud.authenticated; onTriggered: cloud.openFolder() }
+            QuickAction { index: 0; label: "Refresh"; iconText: "󰑐"; spinning: root.refreshHold; onTriggered: if (!cloud.busy) root.refreshVisible() }
+            QuickAction { index: 1; label: "Folder"; iconText: "󰉋"; enabled: cloud.authenticated; onTriggered: cloud.openFolder() }
+            QuickAction { index: 2; label: "Web"; iconText: "󰖟"; enabled: cloud.safeServerUrl !== ""; onTriggered: cloud.openServer() }
             QuickAction {
-              index: 1
-              label: root.advancedOpen ? "Back" : "Advanced"
-              iconText: root.advancedOpen ? "󰅁" : "󰒓"
+              index: 3
+              label: "Advanced"
+              iconText: "󰒓"
               enabled: cloud.authenticated
+              current: root.advancedOpen
               onTriggered: root.advancedOpen = !root.advancedOpen
             }
-            QuickAction { index: 2; label: "Web"; iconText: "󰖟"; enabled: cloud.safeServerUrl !== ""; onTriggered: cloud.openServer() }
-            QuickAction { index: 3; label: "Refresh"; iconText: "󰑐"; spinning: root.refreshHold; onTriggered: if (!cloud.busy) root.refreshVisible() }
           }
 
           Column {
