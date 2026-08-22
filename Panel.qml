@@ -27,8 +27,11 @@ Panel {
   property bool _activateByReturn: false
   property bool refreshHold: false
   property bool advancedOpen: false
+  property int headerIndex: 1
   property string activityView: "recent"
-  readonly property bool headerHasCursor: cursorActive && focusSection === "header" && cloud.installed
+  readonly property bool pauseAvailable: cloud.running && cloud.authenticated
+  readonly property bool headerHasCursor: cursorActive && focusSection === "header" && cloud.installed && headerIndex === 1
+  readonly property bool pauseHasCursor: cursorActive && focusSection === "header" && pauseAvailable && headerIndex === 0
   readonly property bool installHasCursor: cursorActive && focusSection === "header" && cloud.statusKnown && !cloud.installed
   readonly property color foreground: bar ? bar.foreground : Color.foreground
   readonly property color urgent: bar ? bar.urgent : Color.urgent
@@ -169,7 +172,16 @@ Panel {
   function setHeaderCursor() {
     cursorActive = true
     focusSection = "header"
+    if (!pauseAvailable) headerIndex = 1
     panelFlick.contentY = 0
+  }
+
+  function moveHeader(delta) {
+    if (!pauseAvailable) { headerIndex = 1; return false }
+    var next = headerIndex + delta
+    if (next < 0 || next > 1) return false
+    headerIndex = next
+    return true
   }
 
   function actionEnabled(index) {
@@ -194,6 +206,7 @@ Panel {
     // the empty tab with no way back.
     if (focusSection === "list" && !listVisible()) focusSection = "actions"
     if (focusSection === "conflicts" && cloud.conflicts.length === 0) focusSection = "actions"
+    if (!pauseAvailable) headerIndex = 1
     if (focusSection === "actions" && !actionEnabled(actionIndex)) {
       var index = firstEnabledAction()
       if (index !== -1) actionIndex = index
@@ -208,6 +221,7 @@ Panel {
     ensureCursor()
     if (dx !== 0) {
       if (focusSection === "actions") moveAction(dx)
+      else if (focusSection === "header") { if (!moveHeader(dx)) switchView(dx) }
       else switchView(dx)
       return
     }
@@ -272,6 +286,8 @@ Panel {
     if (focusSection === "header") {
       if (!cloud.installed) {
         if (cloud.statusKnown) { cloud.installClient(); root.close() }
+      } else if (headerIndex === 0 && pauseAvailable) {
+        cloud.togglePaused()
       } else if (!cloud.busy) {
         cloud.toggleRunning()
       }
@@ -464,11 +480,13 @@ Panel {
 
                   PanelActionButton {
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: cloud.running && cloud.authenticated
+                    visible: root.pauseAvailable
                     iconText: cloud.paused ? "󰐊" : "󰏤"
                     tooltipText: cloud.paused ? "Resume synchronization" : "Pause synchronization"
                     foreground: hero.foreground
                     fontFamily: root.fontFamily
+                    hasCursor: root.pauseHasCursor
+                    onHovered: function(on) { if (on) { root.setHeaderCursor(); root.headerIndex = 0 } }
                     onClicked: cloud.togglePaused()
                   }
 
@@ -490,7 +508,7 @@ Panel {
                     trackHeight: Math.max(24, Math.round(Style.spacing.controlHeight * 0.62))
                     foreground: hero.foreground
                     hasCursor: root.headerHasCursor
-                    onHovered: function(on) { if (on) root.setHeaderCursor() }
+                    onHovered: function(on) { if (on) { root.setHeaderCursor(); root.headerIndex = 1 } }
                     onToggled: cloud.toggleRunning()
 
                     PanelToolTip {
@@ -585,6 +603,7 @@ Panel {
               iconText: "󰒓"
               enabled: cloud.authenticated
               current: root.advancedOpen
+              indicator: root.advancedOpen ? "󰅃" : "󰅀"
               onTriggered: root.advancedOpen = !root.advancedOpen
             }
           }
@@ -1035,6 +1054,7 @@ Panel {
     property string iconText: ""
     property int index: 0
     property bool spinning: false
+    property string indicator: ""
     signal triggered()
     Layout.fillWidth: true
     implicitHeight: actionColumn.implicitHeight + Style.space(12)
@@ -1070,7 +1090,19 @@ Panel {
           PropertyAction { target: actionIcon; property: "rotation"; value: 0 }
         }
       }
-      Text { anchors.horizontalCenter: parent.horizontalCenter; text: label; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
+      Row {
+        anchors.horizontalCenter: parent.horizontalCenter
+        spacing: Style.space(3)
+        Text { anchors.verticalCenter: parent.verticalCenter; text: quickAction.label; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
+        Text {
+          anchors.verticalCenter: parent.verticalCenter
+          visible: quickAction.indicator !== ""
+          text: quickAction.indicator
+          color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+        }
+      }
     }
   }
 
