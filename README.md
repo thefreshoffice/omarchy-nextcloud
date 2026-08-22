@@ -63,6 +63,13 @@ state; existing client accounts are picked up as-is.
 - **Sync errors** reported by the client turn the bar icon and its badge dot
   urgent, color the panel header, and raise a one-shot urgent notification
   when the account enters the error state.
+- **Team folders and external storage are accounted separately.** They are
+  served inside your sync folder but belong to the team folder or storage
+  owner, not to your personal quota. The panel therefore reports *Personal
+  files* (what the quota counts), *Team folders* (count and size), and
+  *External storage* on their own lines, so the local numbers agree with the
+  server's. Mount types come from a `nc:mount-type` PROPFIND on the account
+  root and are cached, so the local scan needs no network.
 - **Server storage** shows the account quota with a usage meter once the
   Activities or Notifications tab has loaded. Capped accounts use the server
   quota; unlimited accounts use the server's reported free space, or the

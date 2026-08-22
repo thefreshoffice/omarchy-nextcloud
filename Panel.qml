@@ -616,7 +616,13 @@ Panel {
             spacing: Style.spacing.labelGap
             InfoPair { label: "Account"; value: cloud.displayName || "Connected" }
             InfoPair { label: "Local folder"; value: cloud.accountPath }
-            InfoPair { label: "Stored locally"; value: Model.formatBytes(cloud.usedBytes) }
+            InfoPair { label: "Personal files"; value: Model.formatBytes(cloud.usedBytes) }
+            InfoPair {
+              visible: cloud.teamFolders > 0
+              label: "Team folders"
+              value: cloud.teamFolders + (cloud.teamFolders === 1 ? " folder · " : " folders · ") + Model.formatBytes(cloud.teamBytes)
+            }
+            InfoPair { visible: cloud.externalBytes > 0; label: "External storage"; value: Model.formatBytes(cloud.externalBytes) }
             InfoPair { visible: cloud.quotaKnown; label: "Server storage"; value: root.quotaText }
 
             Item {

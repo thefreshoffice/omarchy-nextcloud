@@ -365,6 +365,90 @@ def dismiss_server_notification(account, notification_id, passwords):
   return error
 
 
+MOUNTS_PATH = STATE_DIR / "mounts.json"
+
+
+def read_cached_mounts():
+  try:
+    mounts = json.loads(MOUNTS_PATH.read_text(encoding="utf-8"))
+    return {str(k): str(v) for k, v in mounts.items()} if isinstance(mounts, dict) else {}
+  except (OSError, ValueError, TypeError, AttributeError, json.JSONDecodeError):
+    return {}
+
+
+def write_cached_mounts(mounts):
+  try:
+    STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    MOUNTS_PATH.write_text(json.dumps(mounts) + "\n", encoding="utf-8")
+  except OSError:
+    pass
+
+
+def fetch_mount_types(account, passwords):
+  """Map top-level folder name -> Nextcloud mount type ("group", "external", "").
+
+  Team folders and external storages are served inside the user's root but do
+  not count against the personal quota, so the panel reports them separately.
+  """
+  server_url = str(account.get("serverUrl", "")).rstrip("/")
+  user = str(account.get("credentialUser", ""))
+  if not server_url or not user or not passwords:
+    return {}
+  if rate_limited_seconds_left() > 0:
+    return {}
+  endpoint = server_url + "/remote.php/dav/files/" + urllib.parse.quote(user) + "/"
+  body = ('<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:nc="http://nextcloud.org/ns">'
+          '<d:prop><nc:mount-type/></d:prop></d:propfind>').encode("utf-8")
+  opener = urllib.request.build_opener(NoRedirectHandler())
+  attempts = 0
+  for key, password in passwords:
+    if attempts >= MAX_AUTH_ATTEMPTS:
+      break
+    attempts += 1
+    token = base64.b64encode((user + ":" + password).encode("utf-8")).decode("ascii")
+    request = urllib.request.Request(endpoint, method="PROPFIND", data=body, headers={
+      "Authorization": "Basic " + token,
+      "Depth": "1",
+      "Content-Type": "application/xml",
+      "User-Agent": "Omarchy-Nextcloud-Plugin/1.0",
+    })
+    try:
+      with opener.open(request, timeout=8) as response:
+        payload = response.read(1024 * 1024 + 1)
+        if len(payload) > 1024 * 1024:
+          return {}
+        remember_credential(key)
+        break
+    except urllib.error.HTTPError as error:
+      if error.code == 429:
+        start_rate_limit_cooldown()
+        return read_cached_mounts()
+      if error.code in (401, 403):
+        continue
+      return read_cached_mounts()
+    except (OSError, ValueError, urllib.error.URLError):
+      return read_cached_mounts()
+  else:
+    return read_cached_mounts()
+  mounts = {}
+  base = urllib.parse.urlsplit(endpoint).path.rstrip("/")
+  for block in re.findall(r"<d:response>(.*?)</d:response>", payload.decode("utf-8", "replace"), re.S):
+    href = re.search(r"<d:href>([^<]*)</d:href>", block)
+    if not href:
+      continue
+    path = urllib.parse.unquote(href.group(1)).rstrip("/")
+    if not path.startswith(base) or path == base:
+      continue
+    name = path[len(base):].lstrip("/")
+    if "/" in name:
+      continue
+    kind = re.search(r"<nc:mount-type>([^<]*)</nc:mount-type>", block)
+    mounts[name] = kind.group(1).strip() if kind else ""
+  if mounts:
+    write_cached_mounts(mounts)
+  return mounts
+
+
 def fetch_server_quota(account, passwords):
   server_url = str(account.get("serverUrl", "")).rstrip("/")
   if not server_url or not account.get("credentialUser"):
@@ -517,13 +601,23 @@ def socket_file_statuses(paths):
 CONFLICT_PATTERN = re.compile(r"\(conflicted copy [^)]*\)|_conflict-")
 
 
-def scan_files(root_path, limit):
+def scan_files(root_path, limit, mounts=None):
+  """Walk the sync folder. Returns (totals, recent, conflicts).
+
+  Sizes are split by mount type: only files the user owns count toward the
+  personal quota, while team folders and external storages are reported
+  separately so the panel does not compare them against the wrong budget.
+  """
+  mounts = mounts or {}
+  totals = {"personal": 0, "team": 0, "external": 0, "teamFolders": 0}
   total = 0
   counter = 0
   recent = []
   conflicts = []
   if not root_path or not Path(root_path).is_dir():
-    return total, recent, conflicts
+    return totals, recent, conflicts
+  totals["teamFolders"] = sum(1 for name, kind in mounts.items()
+                              if kind == "group" and os.path.isdir(os.path.join(root_path, name)))
   try:
     for root, dirs, files in os.walk(root_path):
       dirs[:] = [name for name in dirs if not os.path.islink(os.path.join(root, name)) and name != ".sync_journal.db"]
@@ -539,6 +633,10 @@ def scan_files(root_path, limit):
           continue
         total += stat.st_size
         rel = os.path.relpath(file_path, root_path)
+        top = rel.split(os.sep, 1)[0] if os.sep in rel else ""
+        kind = mounts.get(top, "") if top else ""
+        bucket = "team" if kind == "group" else "external" if kind == "external" else "personal"
+        totals[bucket] += stat.st_size
         folder = os.path.dirname(rel)
         row = {"name": name, "path": file_path, "folder": "/" if folder in ("", ".") else folder, "modifiedTs": int(stat.st_mtime), "sizeBytes": stat.st_size}
         if CONFLICT_PATTERN.search(name) and len(conflicts) < 20:
@@ -552,7 +650,8 @@ def scan_files(root_path, limit):
   except OSError:
     pass
   conflicts.sort(key=lambda row: row["modifiedTs"], reverse=True)
-  return total, [entry[2] for entry in sorted(recent, reverse=True)], conflicts
+  totals["all"] = total
+  return totals, [entry[2] for entry in sorted(recent, reverse=True)], conflicts
 
 
 def notify_new_activity(files, conflicts):
@@ -614,6 +713,10 @@ def main():
       return
     print("Could not change the Nextcloud sync state", file=sys.stderr)
     raise SystemExit(1)
+  if len(sys.argv) > 1 and sys.argv[1] == "--mounts":
+    account = read_account()
+    print(json.dumps({"ok": True, "mounts": fetch_mount_types(account, keyring_passwords(account))}))
+    return
   if len(sys.argv) > 1 and sys.argv[1] == "--file-status":
     print(json.dumps({"ok": True, "statuses": socket_file_statuses(sys.argv[2:])}))
     return
@@ -637,6 +740,7 @@ def main():
       activities, activity_error = fetch_server_activity(account, limit, passwords)
       if not activity_error:
         quota = fetch_server_quota(account, passwords)
+        fetch_mount_types(account, passwords)
     else:
       activities, activity_error = [], "Nextcloud Desktop is stopped"
     payload = {"ok": True, "activities": activities, "activityError": activity_error}
@@ -652,6 +756,7 @@ def main():
       notifications, notification_error = fetch_server_notifications(account, limit, passwords)
       if not notification_error:
         quota = fetch_server_quota(account, passwords)
+        fetch_mount_types(account, passwords)
     else:
       notifications, notification_error = [], "Nextcloud Desktop is stopped"
     payload = {"ok": True, "notifications": notifications, "notificationError": notification_error}
@@ -663,13 +768,16 @@ def main():
     account = read_account()
     account_path = account.get("accountPath", "")
     authenticated = bool(account.get("serverUrl")) and Path(account_path).is_dir()
-    used, files, conflicts = scan_files(account_path, limit) if authenticated else (0, [], [])
+    empty = {"personal": 0, "team": 0, "external": 0, "teamFolders": 0, "all": 0}
+    totals, files, conflicts = scan_files(account_path, limit, read_cached_mounts()) if authenticated else (empty, [], [])
     statuses = socket_file_statuses([row["path"] for row in files]) if files else {}
     for row in files:
       row["syncStatus"] = statuses.get(row["path"], "")
     if "--notify" in sys.argv and authenticated:
       notify_new_activity(files, conflicts)
-    print(json.dumps({"ok": True, "usedBytes": used, "files": files, "conflicts": conflicts}))
+    print(json.dumps({"ok": True, "usedBytes": totals.get("personal", 0), "localBytes": totals.get("all", 0),
+                      "teamBytes": totals.get("team", 0), "externalBytes": totals.get("external", 0),
+                      "teamFolders": totals.get("teamFolders", 0), "files": files, "conflicts": conflicts}))
     return
   installed = shutil.which("nextcloud") is not None
   running = client_running()

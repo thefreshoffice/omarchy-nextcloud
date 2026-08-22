@@ -36,6 +36,10 @@ Item {
   property string serverUrl: ""
   property string displayName: ""
   property double usedBytes: 0
+  property double localBytes: 0
+  property double teamBytes: 0
+  property double externalBytes: 0
+  property int teamFolders: 0
   property var files: []
   property var activities: []
   property string activityError: ""
@@ -173,6 +177,10 @@ Item {
     var parsed = Model.parseStatus(raw)
     if (!parsed.ok) { lastError = parsed.lastError || "Could not scan Nextcloud files"; return }
     usedBytes = Number(parsed.usedBytes || 0)
+    localBytes = Number(parsed.localBytes || 0)
+    teamBytes = Number(parsed.teamBytes || 0)
+    externalBytes = Number(parsed.externalBytes || 0)
+    teamFolders = Number(parsed.teamFolders || 0)
     files = parsed.files || []
     conflicts = parsed.conflicts || []
     filesFetchedAt = Date.now()
