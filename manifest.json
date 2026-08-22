@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "thefreshoffice.nextcloud",
   "name": "Nextcloud",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "author": "Michael de By",
   "license": "MIT",
-  "description": "Nextcloud Desktop status, activity notifications, quick actions, and recent synced files.",
+  "description": "Nextcloud Desktop status, server activities and notifications, sync conflicts, storage and quota, team folder accounting, and client settings in the Omarchy bar.",
   "kinds": [
     "bar-widget"
   ],
@@ -14,7 +14,7 @@
   },
   "barWidget": {
     "displayName": "Nextcloud",
-    "description": "View Nextcloud sync status and open recent files.",
+    "description": "Monitor Nextcloud sync, dismiss server notifications, and manage client settings.",
     "category": "Files",
     "allowMultiple": false,
     "defaultSection": "right",
