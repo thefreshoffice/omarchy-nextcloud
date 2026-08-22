@@ -71,8 +71,10 @@ state; existing client accounts are picked up as-is.
   whether new shared or large folders ask before syncing (with the size limit),
   whether deleted files go to the trash, mass-deletion confirmation, and server
   notifications — plus a button to open the client's own settings dialog for
-  anything not covered. Use the Advanced quick action, which becomes Back while
-  the page is open, or press `a`. Settings are written straight into the
+  anything not covered. Use the Advanced quick action, which stays highlighted
+  while the page is open, or press `a`. The page is fully keyboard driven: the
+  cursor walks the rows, Enter or Space flips a switch, and left and right step
+  the large-folder limit. Settings are written straight into the
   client's configuration, which merges external changes, so they survive the
   client writing its own settings; entries read only at start-up (like
   on-demand files) restart the client to apply.

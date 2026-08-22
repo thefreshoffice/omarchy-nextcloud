@@ -28,8 +28,24 @@ Panel {
   property bool refreshHold: false
   property bool advancedOpen: false
   property int headerIndex: 1
+  property int settingIndex: 0
   property string activityView: "recent"
   readonly property bool pauseAvailable: cloud.running && cloud.authenticated
+  // The focusable rows of the Advanced page, in the order they are drawn.
+  readonly property var settingKeys: {
+    var keys = []
+    if (cloud.vfsAvailable) keys.push("vfs")
+    keys.push("confirmExternalStorage")
+    keys.push("useNewBigFolderSizeLimit")
+    if (cloud.clientSetting("useNewBigFolderSizeLimit", true)) keys.push("bigFolderLimit")
+    keys.push("moveToTrash")
+    keys.push("promptDeleteAllFiles")
+    keys.push("optionalServerNotifications")
+    keys.push("openSettings")
+    return keys
+  }
+  readonly property string settingFocus: settingKeys.length === 0
+    ? "" : settingKeys[Math.max(0, Math.min(settingKeys.length - 1, settingIndex))]
   readonly property bool headerHasCursor: cursorActive && focusSection === "header" && cloud.installed && headerIndex === 1
   readonly property bool pauseHasCursor: cursorActive && focusSection === "header" && pauseAvailable && headerIndex === 0
   readonly property bool installHasCursor: cursorActive && focusSection === "header" && cloud.statusKnown && !cloud.installed
@@ -160,7 +176,40 @@ Panel {
 
   onAdvancedOpenChanged: {
     panelFlick.contentY = 0
+    settingIndex = 0
     if (cursorActive) ensureCursor()
+  }
+
+  function selectSetting(key) {
+    if (!advancedOpen || key === "") return
+    var index = settingKeys.indexOf(key)
+    if (index === -1) return
+    cursorActive = true
+    focusSection = "settings"
+    settingIndex = index
+    scrollCursorIntoView()
+  }
+
+  function toggleSetting(name, fallback) {
+    cloud.setClientSetting(name, cloud.clientSetting(name, fallback) ? "false" : "true")
+  }
+
+  function activateSetting() {
+    var key = settingFocus
+    if (key === "vfs") cloud.setVirtualFiles(!cloud.vfsEnabled)
+    else if (key === "confirmExternalStorage") toggleSetting("confirmExternalStorage", true)
+    else if (key === "useNewBigFolderSizeLimit") toggleSetting("useNewBigFolderSizeLimit", true)
+    else if (key === "moveToTrash") toggleSetting("moveToTrash", false)
+    else if (key === "promptDeleteAllFiles") toggleSetting("promptDeleteAllFiles", true)
+    else if (key === "optionalServerNotifications") toggleSetting("optionalServerNotifications", true)
+    else if (key === "openSettings") { cloud.openSettings(); root.close() }
+  }
+
+  function adjustSetting(delta) {
+    if (settingFocus !== "bigFolderLimit") return false
+    var current = cloud.clientSetting("newBigFolderSizeLimit", 500)
+    cloud.setClientSetting("newBigFolderSizeLimit", Math.max(0, current + delta * 50))
+    return true
   }
 
   function selectAction(index) {
@@ -173,6 +222,8 @@ Panel {
     cursorActive = true
     focusSection = "header"
     if (!pauseAvailable) headerIndex = 1
+    if (focusSection === "settings" && !advancedOpen) focusSection = "actions"
+    if (settingIndex >= settingKeys.length) settingIndex = Math.max(0, settingKeys.length - 1)
     panelFlick.contentY = 0
   }
 
@@ -207,6 +258,8 @@ Panel {
     if (focusSection === "list" && !listVisible()) focusSection = "actions"
     if (focusSection === "conflicts" && cloud.conflicts.length === 0) focusSection = "actions"
     if (!pauseAvailable) headerIndex = 1
+    if (focusSection === "settings" && !advancedOpen) focusSection = "actions"
+    if (settingIndex >= settingKeys.length) settingIndex = Math.max(0, settingKeys.length - 1)
     if (focusSection === "actions" && !actionEnabled(actionIndex)) {
       var index = firstEnabledAction()
       if (index !== -1) actionIndex = index
@@ -222,6 +275,7 @@ Panel {
     if (dx !== 0) {
       if (focusSection === "actions") moveAction(dx)
       else if (focusSection === "header") { if (!moveHeader(dx)) switchView(dx) }
+      else if (focusSection === "settings") adjustSetting(dx)
       else switchView(dx)
       return
     }
@@ -237,8 +291,19 @@ Panel {
     if (focusSection === "actions") {
       if (dy < 0) setHeaderCursor()
       else if (dy > 0) {
-        if (cloud.conflicts.length > 0) selectConflict(0)
+        if (advancedOpen && settingKeys.length > 0) { focusSection = "settings"; settingIndex = 0; scrollCursorIntoView() }
+        else if (cloud.conflicts.length > 0) selectConflict(0)
         else if (listVisible()) { focusSection = "list"; setListIndex(0) }
+      }
+      return
+    }
+    if (focusSection === "settings") {
+      if (dy < 0 && settingIndex === 0) {
+        if (firstEnabledAction() !== -1) { focusSection = "actions"; actionIndex = firstEnabledAction(); panelFlick.contentY = 0 }
+        else setHeaderCursor()
+      } else {
+        settingIndex = Math.max(0, Math.min(settingKeys.length - 1, settingIndex + dy))
+        scrollCursorIntoView()
       }
       return
     }
@@ -297,6 +362,10 @@ Panel {
       if (actionEnabled(actionIndex)) actionRow.children[actionIndex].triggered()
       return
     }
+    if (focusSection === "settings") {
+      activateSetting()
+      return
+    }
     if (focusSection === "conflicts") {
       if (visibleConflicts.length > 0) cloud.openFile(visibleConflicts[conflictIndex])
       return
@@ -329,6 +398,14 @@ Panel {
   }
 
   function scrollCursorIntoView() {
+    if (focusSection === "settings") {
+      var key = settingFocus
+      for (var i = 0; i < settingsColumn.children.length; i++) {
+        var child = settingsColumn.children[i]
+        if (child && child.focusKey === key && child.visible) { scrollItemIntoView(child); return }
+      }
+      return
+    }
     if (focusSection !== "list") return
     var item = null
     if (activityView === "recent") item = fileRepeater.itemAt(fileIndex)
@@ -766,6 +843,7 @@ Panel {
             spacing: Style.space(12)
 
             Column {
+              id: settingsColumn
               visible: root.advancedOpen
               width: parent.width
               spacing: Style.spacing.labelGap
@@ -776,6 +854,7 @@ Panel {
               SettingRow {
                 visible: cloud.vfsAvailable
                 label: "On-demand files"
+                focusKey: "vfs"
                 checked: cloud.vfsEnabled
                 hint: cloud.vfsEnabled
                   ? "Keep full copies again. Files that are online only will download."
@@ -785,6 +864,7 @@ Panel {
 
               SettingRow {
                 label: "Ask before new shared folders sync"
+                focusKey: "confirmExternalStorage"
                 checked: cloud.clientSetting("confirmExternalStorage", true)
                 hint: "Confirm before new team folders and external storage download."
                 onToggled: cloud.setClientSetting("confirmExternalStorage", !cloud.clientSetting("confirmExternalStorage", true) ? "true" : "false")
@@ -792,12 +872,14 @@ Panel {
 
               SettingRow {
                 label: "Ask before large folders sync"
+                focusKey: "useNewBigFolderSizeLimit"
                 checked: cloud.clientSetting("useNewBigFolderSizeLimit", true)
                 hint: "Confirm before downloading a newly discovered folder over the size limit."
                 onToggled: cloud.setClientSetting("useNewBigFolderSizeLimit", !cloud.clientSetting("useNewBigFolderSizeLimit", true) ? "true" : "false")
               }
 
               Row {
+                property string focusKey: "bigFolderLimit"
                 visible: cloud.clientSetting("useNewBigFolderSizeLimit", true)
                 width: parent.width
                 spacing: Style.space(8)
@@ -819,6 +901,8 @@ Panel {
                 NumberField {
                   id: limitField
                   anchors.verticalCenter: parent.verticalCenter
+                  hasCursor: root.cursorActive && root.focusSection === "settings" && root.settingFocus === "bigFolderLimit"
+                  onHovered: function(on) { if (on) root.selectSetting("bigFolderLimit") }
                   value: cloud.clientSetting("newBigFolderSizeLimit", 500)
                   from: 0
                   to: 1000000
@@ -832,6 +916,7 @@ Panel {
 
               SettingRow {
                 label: "Deleted files go to trash"
+                focusKey: "moveToTrash"
                 checked: cloud.clientSetting("moveToTrash", false)
                 hint: "Move files deleted on the server to the local trash instead of removing them."
                 onToggled: cloud.setClientSetting("moveToTrash", !cloud.clientSetting("moveToTrash", false) ? "true" : "false")
@@ -839,6 +924,7 @@ Panel {
 
               SettingRow {
                 label: "Confirm mass deletions"
+                focusKey: "promptDeleteAllFiles"
                 checked: cloud.clientSetting("promptDeleteAllFiles", true)
                 hint: "Ask before applying a sync that would delete all files."
                 onToggled: cloud.setClientSetting("promptDeleteAllFiles", !cloud.clientSetting("promptDeleteAllFiles", true) ? "true" : "false")
@@ -846,13 +932,17 @@ Panel {
 
               SettingRow {
                 label: "Server notifications"
+                focusKey: "optionalServerNotifications"
                 checked: cloud.clientSetting("optionalServerNotifications", true)
                 hint: "Show notifications the Nextcloud server sends to this device."
                 onToggled: cloud.setClientSetting("optionalServerNotifications", !cloud.clientSetting("optionalServerNotifications", true) ? "true" : "false")
               }
 
               Button {
+                property string focusKey: "openSettings"
                 width: parent.width
+                hasCursor: root.cursorActive && root.focusSection === "settings" && root.settingFocus === "openSettings"
+                onHovered: function(on) { if (on) root.selectSetting("openSettings") }
                 text: "Open Nextcloud settings"
                 iconText: "󰒓"
                 bordered: true
@@ -968,44 +1058,67 @@ Panel {
     }
   }
 
-  component SettingRow: Row {
+  component SettingRow: CursorSurface {
     id: settingRow
     property string label: ""
     property string hint: ""
     property bool checked: false
+    property string focusKey: ""
     signal toggled()
     width: parent.width
-    spacing: Style.space(8)
+    implicitHeight: settingContent.implicitHeight + Style.space(8)
+    foreground: root.foreground
+    hasCursor: root.cursorActive && root.focusSection === "settings" && root.settingFocus === focusKey
 
-    Text {
-      anchors.verticalCenter: parent.verticalCenter
-      text: settingRow.label
-      color: root.foreground
-      opacity: 0.6
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.bodySmall
-      width: Math.min(implicitWidth, settingRow.width - settingToggle.width - settingRow.spacing)
-      elide: Text.ElideRight
+    MouseArea {
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onEntered: root.selectSetting(settingRow.focusKey)
+      onClicked: settingRow.toggled()
     }
 
-    Item {
-      width: Math.max(0, settingRow.width - settingRow.children[0].width - settingToggle.width - settingRow.spacing * 2)
-      height: 1
-    }
-
-    ToggleSwitch {
-      id: settingToggle
+    Row {
+      id: settingContent
+      anchors.left: parent.left
+      anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter
-      checked: settingRow.checked
-      busy: cloud.busy
-      trackHeight: Math.max(20, Math.round(Style.spacing.controlHeight * 0.5))
-      foreground: root.foreground
-      onToggled: settingRow.toggled()
+      anchors.leftMargin: Style.space(10)
+      anchors.rightMargin: Style.space(10)
+      spacing: Style.space(8)
 
-      PanelToolTip {
-        visible: settingToggle.containsMouse && settingRow.hint !== ""
-        text: settingRow.hint
-        fontFamily: root.fontFamily
+      Text {
+        id: settingLabel
+        anchors.verticalCenter: parent.verticalCenter
+        text: settingRow.label
+        color: root.foreground
+        opacity: 0.6
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.bodySmall
+        width: Math.min(implicitWidth, settingContent.width - settingToggle.width - settingContent.spacing)
+        elide: Text.ElideRight
+      }
+
+      Item {
+        width: Math.max(0, settingContent.width - settingLabel.width - settingToggle.width - settingContent.spacing * 2)
+        height: 1
+      }
+
+      ToggleSwitch {
+        id: settingToggle
+        anchors.verticalCenter: parent.verticalCenter
+        checked: settingRow.checked
+        busy: cloud.busy
+        trackHeight: Math.max(20, Math.round(Style.spacing.controlHeight * 0.5))
+        foreground: root.foreground
+        onToggled: settingRow.toggled()
+        onHovered: function(on) { if (on) root.selectSetting(settingRow.focusKey) }
+
+        PanelToolTip {
+          visible: settingToggle.containsMouse && settingRow.hint !== ""
+          text: settingRow.hint
+          fontFamily: root.fontFamily
+        }
       }
     }
   }
