@@ -426,7 +426,9 @@ Panel {
       id: keyCatcher
       anchors.fill: parent
       onMoveRequested: function(dx, dy) {
-        if (dx !== 0 && (!root.cursorActive || root.focusSection !== "actions")) { root.switchView(dx); return }
+        // Sections that own their horizontal movement handle dx themselves;
+        // everywhere else left and right switch views.
+        if (dx !== 0 && (!root.cursorActive || (root.focusSection !== "actions" && root.focusSection !== "header"))) { root.switchView(dx); return }
         if (!root.cursorActive) { root.cursorActive = true; root.ensureCursor(); return }
         root.moveCursor(dx, dy)
       }
