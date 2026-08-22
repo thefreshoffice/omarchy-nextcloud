@@ -181,7 +181,10 @@ Panel {
   }
 
   function ensureCursor() {
-    if (focusSection === "list" && (!listVisible() || listCount() === 0)) focusSection = "actions"
+    // An empty list still owns the cursor while its tabs are on screen: left
+    // and right switch views from here, so leaving would strand the user on
+    // the empty tab with no way back.
+    if (focusSection === "list" && !listVisible()) focusSection = "actions"
     if (focusSection === "conflicts" && cloud.conflicts.length === 0) focusSection = "actions"
     if (focusSection === "actions" && !actionEnabled(actionIndex)) {
       var index = firstEnabledAction()
@@ -205,7 +208,7 @@ Panel {
       if (dy > 0) {
         if (firstEnabledAction() !== -1) { focusSection = "actions"; actionIndex = firstEnabledAction() }
         else if (cloud.conflicts.length > 0) selectConflict(0)
-        else if (listVisible() && listCount() > 0) { focusSection = "list"; setListIndex(0) }
+        else if (listVisible()) { focusSection = "list"; setListIndex(0) }
       }
       return
     }
@@ -213,7 +216,7 @@ Panel {
       if (dy < 0) setHeaderCursor()
       else if (dy > 0) {
         if (cloud.conflicts.length > 0) selectConflict(0)
-        else if (listVisible() && listCount() > 0) { focusSection = "list"; setListIndex(0) }
+        else if (listVisible()) { focusSection = "list"; setListIndex(0) }
       }
       return
     }
@@ -222,7 +225,7 @@ Panel {
         if (firstEnabledAction() !== -1) { focusSection = "actions"; actionIndex = firstEnabledAction(); panelFlick.contentY = 0 }
         else setHeaderCursor()
       } else if (dy > 0 && conflictIndex >= visibleConflicts.length - 1) {
-        if (listVisible() && listCount() > 0) { focusSection = "list"; setListIndex(0) }
+        if (listVisible()) { focusSection = "list"; setListIndex(0) }
       } else {
         selectConflict(conflictIndex + dy)
       }
@@ -253,10 +256,7 @@ Panel {
     activityView = view
     panelFlick.contentY = 0
     refreshView(view)
-    if (cursorActive && focusSection === "list") {
-      if (listCount() > 0) setListIndex(0)
-      else ensureCursor()
-    }
+    if (cursorActive && focusSection === "list") setListIndex(0)
   }
 
   function activateCursor(byReturn) {
@@ -526,27 +526,23 @@ Panel {
             }
           }
 
-          Row {
+          Notice {
             visible: cloud.authBlocked
-            width: parent.width
-            spacing: Style.space(8)
+            message: root.plainStatus(cloud.authMessage)
+          }
 
-            Text {
-              text: "󰀦"
-              color: root.urgent
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.icon
-            }
+          Notice {
+            visible: cloud.diskLow
+            message: "Only " + Model.formatBytes(cloud.diskFreeBytes) + " left on the sync disk. Pause syncing or free up space before more files arrive."
+          }
 
-            Text {
-              width: parent.width - Style.space(8) - Style.font.icon
-              text: root.plainStatus(cloud.authMessage)
-              color: root.urgent
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
-              wrapMode: Text.WordWrap
-              textFormat: Text.PlainText
-            }
+          Notice {
+            visible: cloud.autoSyncNewMounts && (cloud.teamFolders > 0 || cloud.externalBytes > 0) && !cloud.vfsEnabled
+            tone: root.dim
+            iconText: "󰋼"
+            message: cloud.bigFolderLimitMb > 0
+              ? "New team folders and external storage download automatically; only folders above " + cloud.bigFolderLimitMb + " MB ask first."
+              : "New team folders and external storage download automatically, with no size limit to stop them."
           }
 
           Text {
@@ -623,6 +619,7 @@ Panel {
               value: cloud.teamFolders + (cloud.teamFolders === 1 ? " folder · " : " folders · ") + Model.formatBytes(cloud.teamBytes)
             }
             InfoPair { visible: cloud.externalBytes > 0; label: "External storage"; value: Model.formatBytes(cloud.externalBytes) }
+            InfoPair { visible: cloud.vfsEnabled; label: "On-demand files"; value: cloud.vfsMode === "xattr" ? "On (file manager)" : "On (" + cloud.vfsMode + ")" }
             InfoPair { visible: cloud.quotaKnown; label: "Server storage"; value: root.quotaText }
 
             Item {
@@ -827,6 +824,31 @@ Panel {
           }
         }
       }
+    }
+  }
+
+  component Notice: Row {
+    property string iconText: "󰀦"
+    property color tone: root.urgent
+    property string message: ""
+    width: parent.width
+    spacing: Style.space(8)
+
+    Text {
+      text: parent.iconText
+      color: parent.tone
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.icon
+    }
+
+    Text {
+      width: parent.width - Style.space(8) - Style.font.icon
+      text: parent.message
+      color: parent.tone
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+      wrapMode: Text.WordWrap
+      textFormat: Text.PlainText
     }
   }
 

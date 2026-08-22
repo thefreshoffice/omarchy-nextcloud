@@ -112,12 +112,27 @@ def read_account():
   if not parser.has_section("Accounts"):
     return {}
   section = parser["Accounts"]
+  general = parser["General"] if parser.has_section("General") else {}
+
+  def general_bool(name, fallback):
+    value = str(general.get(name, "")).strip().lower()
+    return fallback if value == "" else value in ("true", "1", "yes")
+
+  try:
+    big_folder_limit = int(str(general.get("newBigFolderSizeLimit", "500")).strip() or 500)
+  except ValueError:
+    big_folder_limit = 500
   return {
     "accountPath": section.get("0\\Folders\\1\\localPath", "").rstrip("/"),
     "serverUrl": section.get("0\\url", ""),
     "displayName": section.get("0\\displayName", ""),
     "paused": section.getboolean("0\\Folders\\1\\paused", fallback=False),
     "credentialUser": section.get("0\\webflow_user", "") or section.get("0\\dav_user", ""),
+    "vfsMode": section.get("0\\Folders\\1\\virtualFilesMode", "off").strip().lower(),
+    # confirmExternalStorage=false means new team folders and external mounts
+    # start downloading without asking.
+    "autoSyncNewMounts": not general_bool("confirmExternalStorage", True),
+    "bigFolderLimitMb": big_folder_limit if general_bool("useNewBigFolderSizeLimit", True) else 0,
   }
 
 
@@ -808,7 +823,13 @@ def main():
   else:
     status_text = details or "Nextcloud Desktop is running"
   blocked_for = rate_limited_seconds_left()
-  print(json.dumps({"ok": True, "installed": installed, "running": running, "authenticated": authenticated, "syncing": syncing, "syncError": sync_error, "paused": paused, "statusText": status_text, "accountPath": account_path, "serverUrl": account.get("serverUrl", ""), "displayName": account.get("displayName", ""), "authBlocked": blocked_for > 0, "authMessage": RATE_LIMIT_MESSAGE if blocked_for > 0 else ""}))
+  try:
+    disk_free = shutil.disk_usage(account_path).free if account_path and Path(account_path).is_dir() else 0
+  except OSError:
+    disk_free = 0
+  print(json.dumps({"ok": True, "installed": installed, "running": running, "authenticated": authenticated, "syncing": syncing, "syncError": sync_error, "paused": paused, "statusText": status_text, "accountPath": account_path, "serverUrl": account.get("serverUrl", ""), "displayName": account.get("displayName", ""), "authBlocked": blocked_for > 0, "authMessage": RATE_LIMIT_MESSAGE if blocked_for > 0 else "",
+                    "vfsMode": account.get("vfsMode", "off"), "autoSyncNewMounts": account.get("autoSyncNewMounts", False),
+                    "bigFolderLimitMb": account.get("bigFolderLimitMb", 0), "diskFreeBytes": disk_free}))
 
 
 if __name__ == "__main__":

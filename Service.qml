@@ -14,6 +14,13 @@ Item {
   property bool syncError: false
   property bool authBlocked: false
   property string authMessage: ""
+  property string vfsMode: "off"
+  property bool autoSyncNewMounts: false
+  property int bigFolderLimitMb: 0
+  property double diskFreeBytes: 0
+  readonly property bool vfsEnabled: vfsMode !== "" && vfsMode !== "off"
+  // Warn while the disk still has room to recover, not once it is already full.
+  readonly property bool diskLow: diskFreeBytes > 0 && diskFreeBytes < 5368709120
   property int _desired: -1
   property bool refreshing: false
   property bool activityRefreshing: false
@@ -165,6 +172,10 @@ Item {
     syncError = parsed.syncError === true
     authBlocked = parsed.authBlocked === true
     authMessage = String(parsed.authMessage || "")
+    vfsMode = String(parsed.vfsMode || "off")
+    autoSyncNewMounts = parsed.autoSyncNewMounts === true
+    bigFolderLimitMb = Number(parsed.bigFolderLimitMb || 0)
+    diskFreeBytes = Number(parsed.diskFreeBytes || 0)
     paused = parsed.paused === true
     statusText = String(parsed.statusText || "Unavailable")
     accountPath = String(parsed.accountPath || "")

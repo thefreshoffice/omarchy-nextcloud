@@ -60,6 +60,13 @@ state; existing client accounts are picked up as-is.
 - **Sync conflicts** found in the local folder are listed in an alert section
   and announced with an urgent desktop notification when new ones appear;
   opening one reveals the file in Nautilus.
+- **Safety notices** appear in the panel when the client is configured in a way
+  that can fill the disk unattended: when new team folders and external
+  storages are set to sync without confirmation (naming the big-folder size
+  limit that still applies, or warning when none does), and when the sync disk
+  drops below 5 GB free. Both read local client settings only.
+- **On-demand files** are reported when the account uses virtual files, so you
+  can tell at a glance whether files are placeholders or full copies.
 - **Sync errors** reported by the client turn the bar icon and its badge dot
   urgent, color the panel header, and raise a one-shot urgent notification
   when the account enters the error state.
