@@ -121,7 +121,60 @@ def read_account():
   }
 
 
+STATE_DIR = Path.home() / ".local" / "state" / "omarchy" / "thefreshoffice.nextcloud"
+AUTH_STATE_PATH = STATE_DIR / "auth.json"
+# A server that answers 429 is rate limiting this device. Back off for a
+# while instead of retrying, or the widget keeps feeding the same counter.
+RATE_LIMIT_COOLDOWN_SEC = 600
+RATE_LIMIT_MESSAGE = ("Nextcloud is temporarily blocking requests from this device after repeated "
+                      "failed logins. Sign in on the server once, or wait a few minutes.")
+REJECTED_MESSAGE = ("Nextcloud rejected the stored credential. Re-add the account in Nextcloud "
+                    "Desktop, then remove the obsolete passwords from your keyring.")
+# Never try more than a couple of credentials per run: stale app passwords in
+# the keyring would otherwise trip the server's brute-force protection.
+MAX_AUTH_ATTEMPTS = 2
+
+
+def read_auth_state():
+  try:
+    state = json.loads(AUTH_STATE_PATH.read_text(encoding="utf-8"))
+    return state if isinstance(state, dict) else {}
+  except (OSError, ValueError, TypeError, json.JSONDecodeError):
+    return {}
+
+
+def write_auth_state(state):
+  try:
+    STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    AUTH_STATE_PATH.write_text(json.dumps(state) + "\n", encoding="utf-8")
+  except OSError:
+    pass
+
+
+def remember_credential(key):
+  """Record which keyring entry worked. Stores the entry's identity, never the secret."""
+  state = read_auth_state()
+  if state.get("credentialKey") != key or state.get("rateLimitedUntil"):
+    state["credentialKey"] = key
+    state.pop("rateLimitedUntil", None)
+    write_auth_state(state)
+
+
+def rate_limited_seconds_left():
+  try:
+    return max(0, int(read_auth_state().get("rateLimitedUntil", 0)) - int(time.time()))
+  except (TypeError, ValueError):
+    return 0
+
+
+def start_rate_limit_cooldown():
+  state = read_auth_state()
+  state["rateLimitedUntil"] = int(time.time()) + RATE_LIMIT_COOLDOWN_SEC
+  write_auth_state(state)
+
+
 def keyring_passwords(account):
+  """Credentials for the configured account as [(key, password)], best guess first."""
   if not shutil.which("secret-tool") or not shutil.which("busctl"):
     return []
   server_url = str(account.get("serverUrl", "")).rstrip("/")
@@ -161,8 +214,11 @@ def keyring_passwords(account):
     secret_code, password = command_output([
       "secret-tool", "lookup", "server", server_key, "user", user_key,
     ])
-    if secret_code == 0 and password and password not in passwords:
-      passwords.append(password)
+    if secret_code == 0 and password and not any(password == item[1] for item in passwords):
+      passwords.append((user_key, password))
+  remembered = read_auth_state().get("credentialKey")
+  if remembered:
+    passwords.sort(key=lambda item: item[0] != remembered)
   return passwords
 
 
@@ -201,8 +257,17 @@ class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 def ocs_json(account, endpoint, passwords, label, method="GET"):
   user = str(account.get("credentialUser", ""))
+  if not passwords:
+    return None, "Could not unlock the Nextcloud account credential"
+  cooldown = rate_limited_seconds_left()
+  if cooldown > 0:
+    return None, RATE_LIMIT_MESSAGE
   opener = urllib.request.build_opener(NoRedirectHandler())
-  for password in passwords:
+  attempts = 0
+  for key, password in passwords:
+    if attempts >= MAX_AUTH_ATTEMPTS:
+      break
+    attempts += 1
     token = base64.b64encode((user + ":" + password).encode("utf-8")).decode("ascii")
     request = urllib.request.Request(endpoint, method=method, headers={
       "Accept": "application/json",
@@ -215,18 +280,23 @@ def ocs_json(account, endpoint, passwords, label, method="GET"):
         raw_payload = response.read(1024 * 1024 + 1)
         if len(raw_payload) > 1024 * 1024:
           return None, f"Nextcloud {label} response was too large"
+        remember_credential(key)
         if not raw_payload:
           return {}, ""
         if response.headers.get_content_type() != "application/json":
           return None, f"Nextcloud returned an unexpected {label} response"
         return json.loads(raw_payload), ""
     except urllib.error.HTTPError as error:
-      if error.code == 401:
+      if error.code == 429:
+        # Stop immediately; further attempts only deepen the block.
+        start_rate_limit_cooldown()
+        return None, RATE_LIMIT_MESSAGE
+      if error.code in (401, 403):
         continue
       return None, f"Nextcloud {label} request failed ({error.code})"
     except (OSError, ValueError, urllib.error.URLError):
       return None, f"Could not reach the Nextcloud {label} service"
-  return None, "Could not unlock the Nextcloud account credential"
+  return None, REJECTED_MESSAGE
 
 
 def fetch_server_activity(account, limit, passwords):
@@ -629,7 +699,8 @@ def main():
     status_text = "Syncing paused"
   else:
     status_text = details or "Nextcloud Desktop is running"
-  print(json.dumps({"ok": True, "installed": installed, "running": running, "authenticated": authenticated, "syncing": syncing, "syncError": sync_error, "paused": paused, "statusText": status_text, "accountPath": account_path, "serverUrl": account.get("serverUrl", ""), "displayName": account.get("displayName", "")}))
+  blocked_for = rate_limited_seconds_left()
+  print(json.dumps({"ok": True, "installed": installed, "running": running, "authenticated": authenticated, "syncing": syncing, "syncError": sync_error, "paused": paused, "statusText": status_text, "accountPath": account_path, "serverUrl": account.get("serverUrl", ""), "displayName": account.get("displayName", ""), "authBlocked": blocked_for > 0, "authMessage": RATE_LIMIT_MESSAGE if blocked_for > 0 else ""}))
 
 
 if __name__ == "__main__":

@@ -39,9 +39,11 @@ function fileGlyph(name) {
 function formatBytes(bytes) {
   var value = Number(bytes || 0)
   if (!isFinite(value) || value <= 0) return "0 B"
+  // Binary steps labeled with decimal names, matching how Nextcloud itself
+  // reports sizes and quotas: a "100 GB" quota is 100 GiB on the wire.
   var units = ["B", "KB", "MB", "GB", "TB"]
   var index = 0
-  while (value >= 1000 && index < units.length - 1) { value /= 1000; index++ }
+  while (value >= 1024 && index < units.length - 1) { value /= 1024; index++ }
   var decimals = value >= 100 || index === 0 ? 0 : (value >= 10 ? 1 : 2)
   return value.toFixed(decimals).replace(/\.0+$/, "").replace(/(\.\d)0$/, "$1") + " " + units[index]
 }

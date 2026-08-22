@@ -41,7 +41,7 @@ Panel {
     if (!cloud.quotaKnown) return 0
     if (cloud.quotaTotalBytes > 0) return cloud.quotaTotalBytes
     if (cloud.quotaFreeBytes > 0) return cloud.quotaUsedBytes + cloud.quotaFreeBytes
-    if (cloud.storageBudgetGb > 0) return cloud.storageBudgetGb * 1000000000.0
+    if (cloud.storageBudgetGb > 0) return cloud.storageBudgetGb * 1073741824.0
     return 0
   }
   readonly property real quotaFraction: quotaCapacityBytes > 0 ? Math.max(0, Math.min(1, cloud.quotaUsedBytes / quotaCapacityBytes)) : 0
@@ -523,6 +523,29 @@ Panel {
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap
+            }
+          }
+
+          Row {
+            visible: cloud.authBlocked
+            width: parent.width
+            spacing: Style.space(8)
+
+            Text {
+              text: "󰀦"
+              color: root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.icon
+            }
+
+            Text {
+              width: parent.width - Style.space(8) - Style.font.icon
+              text: root.plainStatus(cloud.authMessage)
+              color: root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.WordWrap
+              textFormat: Text.PlainText
             }
           }
 

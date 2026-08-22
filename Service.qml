@@ -12,6 +12,8 @@ Item {
   property bool authenticated: false
   property bool syncing: false
   property bool syncError: false
+  property bool authBlocked: false
+  property string authMessage: ""
   property int _desired: -1
   property bool refreshing: false
   property bool activityRefreshing: false
@@ -157,6 +159,8 @@ Item {
     authenticated = parsed.authenticated === true
     syncing = parsed.syncing === true
     syncError = parsed.syncError === true
+    authBlocked = parsed.authBlocked === true
+    authMessage = String(parsed.authMessage || "")
     paused = parsed.paused === true
     statusText = String(parsed.statusText || "Unavailable")
     accountPath = String(parsed.accountPath || "")

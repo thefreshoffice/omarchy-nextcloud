@@ -86,8 +86,23 @@ exclusively when the user dismisses that notification. Activity and
 notification links are limited to HTTP(S) URLs on the configured Nextcloud
 server origin.
 
-The helper stores only an activity timestamp under
-`~/.local/state/omarchy/thefreshoffice.nextcloud/` to avoid repeating notifications.
+### Credential selection and rate limiting
+
+Keyrings often hold several app passwords for the same Nextcloud account after
+re-authentication, and only the newest one still works. Trying them all would
+generate failed logins and trip the server's brute-force protection, so the
+helper: remembers which keyring entry last succeeded (its identity, never the
+secret) and tries it first, attempts at most two credentials per run, and stops
+immediately when the server answers `429`, recording a ten-minute cooldown
+during which no authenticated request is sent at all. While a block is active
+the panel shows an explanatory banner, and the widget tells you to sign in on
+the server once or wait — signing in successfully clears the server's counter.
+If every stored credential is rejected, the panel says so and points at
+re-adding the account and pruning obsolete keyring entries.
+
+The helper stores only an activity timestamp, a sync-error flag, and the
+identity of the working keyring entry under
+`~/.local/state/omarchy/thefreshoffice.nextcloud/`.
 
 ## Validate
 
