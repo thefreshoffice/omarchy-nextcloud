@@ -26,6 +26,7 @@ Panel {
   property string focusSection: "header"
   property bool _activateByReturn: false
   property bool refreshHold: false
+  property bool advancedOpen: false
   property string activityView: "recent"
   readonly property bool headerHasCursor: cursorActive && focusSection === "header" && cloud.installed
   readonly property bool installHasCursor: cursorActive && focusSection === "header" && cloud.statusKnown && !cloud.installed
@@ -59,6 +60,7 @@ Panel {
   function open() {
     root.controller.show()
     cloud.refresh()
+    cloud.refreshQuota(false)
     refreshView(root.activityView)
   }
 
@@ -81,6 +83,7 @@ Panel {
 
   function refreshVisible() {
     cloud.refresh()
+    cloud.refreshQuota(true)
     if (root.activityView === "activities") cloud.refreshActivities(true)
     else if (root.activityView === "notifications") cloud.refreshNotifications(true)
     else cloud.refreshFiles(true, false)
@@ -152,6 +155,11 @@ Panel {
     conflictIndex = Math.max(0, Math.min(visibleConflicts.length - 1, index))
   }
 
+  function selectAdvanced() {
+    cursorActive = true
+    focusSection = "advanced"
+  }
+
   function selectAction(index) {
     cursorActive = true
     focusSection = "actions"
@@ -186,6 +194,7 @@ Panel {
     // the empty tab with no way back.
     if (focusSection === "list" && !listVisible()) focusSection = "actions"
     if (focusSection === "conflicts" && cloud.conflicts.length === 0) focusSection = "actions"
+    if (focusSection === "advanced" && !listVisible()) focusSection = "actions"
     if (focusSection === "actions" && !actionEnabled(actionIndex)) {
       var index = firstEnabledAction()
       if (index !== -1) actionIndex = index
@@ -216,7 +225,18 @@ Panel {
       if (dy < 0) setHeaderCursor()
       else if (dy > 0) {
         if (cloud.conflicts.length > 0) selectConflict(0)
-        else if (listVisible()) { focusSection = "list"; setListIndex(0) }
+        else if (listVisible()) selectAdvanced()
+      }
+      return
+    }
+    if (focusSection === "advanced") {
+      if (dy < 0) {
+        if (cloud.conflicts.length > 0) selectConflict(visibleConflicts.length - 1)
+        else if (firstEnabledAction() !== -1) { focusSection = "actions"; actionIndex = firstEnabledAction() }
+        else setHeaderCursor()
+      } else if (listVisible()) {
+        focusSection = "list"
+        setListIndex(0)
       }
       return
     }
@@ -225,7 +245,7 @@ Panel {
         if (firstEnabledAction() !== -1) { focusSection = "actions"; actionIndex = firstEnabledAction(); panelFlick.contentY = 0 }
         else setHeaderCursor()
       } else if (dy > 0 && conflictIndex >= visibleConflicts.length - 1) {
-        if (listVisible()) { focusSection = "list"; setListIndex(0) }
+        if (listVisible()) selectAdvanced()
       } else {
         selectConflict(conflictIndex + dy)
       }
@@ -233,7 +253,8 @@ Panel {
     }
     if (focusSection === "list") {
       if (dy < 0 && listIndex() === 0) {
-        if (visibleConflicts.length > 0) selectConflict(visibleConflicts.length - 1)
+        if (listVisible()) selectAdvanced()
+        else if (visibleConflicts.length > 0) selectConflict(visibleConflicts.length - 1)
         else if (firstEnabledAction() !== -1) { focusSection = "actions"; actionIndex = firstEnabledAction(); panelFlick.contentY = 0 }
         else setHeaderCursor()
       } else {
@@ -271,6 +292,10 @@ Panel {
     }
     if (focusSection === "actions") {
       if (actionEnabled(actionIndex)) actionRow.children[actionIndex].triggered()
+      return
+    }
+    if (focusSection === "advanced") {
+      advancedOpen = !advancedOpen
       return
     }
     if (focusSection === "conflicts") {
@@ -375,6 +400,10 @@ Panel {
     function status(): string { return cloud.statusText }
     function pause(): string { cloud.setSyncPaused(true); return "ok" }
     function resume(): string { cloud.setSyncPaused(false); return "ok" }
+    function advanced(state: string): string {
+      root.advancedOpen = state !== "off"
+      return root.advancedOpen ? "open" : "closed"
+    }
     function view(name: string): string {
       if (root.viewOrder.indexOf(name) === -1) return "unknown view"
       root.activityView = name
@@ -413,6 +442,7 @@ Panel {
         if (text === "r" || text === "R") root.refreshVisible()
         else if (text === "o" || text === "O") cloud.openFolder()
         else if (text === "c" || text === "C") cloud.openClient()
+        else if (text === "a" || text === "A") root.advancedOpen = !root.advancedOpen
         else if ((text === "x" || text === "X") && root.cursorActive && root.focusSection === "list" && root.activityView === "notifications") {
           var row = notificationRepeater.itemAt(root.notificationIndex)
           if (row) row.dismiss()
@@ -612,52 +642,14 @@ Panel {
             visible: cloud.authenticated && cloud.active
             width: parent.width
             spacing: Style.spacing.labelGap
-            InfoPair { label: "Account"; value: cloud.displayName || "Connected" }
-            InfoPair { label: "Local folder"; value: cloud.accountPath }
+
             InfoPair { label: "Personal files"; value: Model.formatBytes(cloud.usedBytes) }
             InfoPair {
               visible: cloud.teamFolders > 0
               label: "Team folders"
-              value: cloud.teamFolders + (cloud.teamFolders === 1 ? " folder · " : " folders · ") + Model.formatBytes(cloud.teamBytes)
+              value: cloud.teamFolders + (cloud.teamFolders === 1 ? " folder \u00b7 " : " folders \u00b7 ") + Model.formatBytes(cloud.teamBytes)
             }
             InfoPair { visible: cloud.externalBytes > 0; label: "External storage"; value: Model.formatBytes(cloud.externalBytes) }
-            Row {
-              visible: cloud.vfsAvailable && cloud.authenticated
-              width: parent.width
-              spacing: Style.space(8)
-
-              Text {
-                anchors.verticalCenter: parent.verticalCenter
-                text: "On-demand files"
-                color: root.foreground
-                opacity: 0.6
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.bodySmall
-              }
-
-              Item {
-                width: Math.max(0, parent.width - parent.children[0].implicitWidth - vfsSwitch.width - parent.spacing * 2)
-                height: 1
-              }
-
-              ToggleSwitch {
-                id: vfsSwitch
-                anchors.verticalCenter: parent.verticalCenter
-                checked: cloud.vfsEnabled
-                busy: cloud.busy
-                trackHeight: Math.max(20, Math.round(Style.spacing.controlHeight * 0.5))
-                foreground: root.foreground
-                onToggled: cloud.setVirtualFiles(!cloud.vfsEnabled)
-
-                PanelToolTip {
-                  visible: vfsSwitch.containsMouse
-                  text: cloud.vfsEnabled
-                    ? "Keep full copies again. Files that are online only will download."
-                    : "Keep files online until opened. Selective sync is replaced by placeholders."
-                  fontFamily: root.fontFamily
-                }
-              }
-            }
             InfoPair { visible: cloud.quotaKnown; label: "Server storage"; value: root.quotaText }
 
             Item {
@@ -682,6 +674,99 @@ Panel {
 
                 Behavior on width {
                   NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
+                }
+              }
+            }
+          }
+
+          Column {
+            visible: cloud.authenticated && cloud.active
+            width: parent.width
+            spacing: Style.spacing.labelGap
+
+            CursorSurface {
+              id: advancedHeader
+              width: parent.width
+              implicitHeight: advancedLabel.implicitHeight + Style.space(8)
+              foreground: root.foreground
+              hasCursor: root.cursorActive && root.focusSection === "advanced"
+
+              MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onEntered: root.selectAdvanced()
+                onClicked: root.advancedOpen = !root.advancedOpen
+              }
+
+              Row {
+                id: advancedLabel
+                anchors.left: parent.left
+                anchors.leftMargin: Style.space(10)
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Style.space(6)
+
+                Text {
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: root.advancedOpen ? "󰅀" : "󰅂"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                }
+
+                Text {
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: "Advanced"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+              }
+            }
+
+            Column {
+              visible: root.advancedOpen
+              width: parent.width
+              spacing: Style.spacing.labelGap
+
+              InfoPair { label: "Account"; value: cloud.displayName || "Connected" }
+              InfoPair { label: "Local folder"; value: cloud.accountPath }
+
+              Row {
+                visible: cloud.vfsAvailable
+                width: parent.width
+                spacing: Style.space(8)
+
+                Text {
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: "On-demand files"
+                  color: root.foreground
+                  opacity: 0.6
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+
+                Item {
+                  width: Math.max(0, parent.width - parent.children[0].implicitWidth - vfsSwitch.width - parent.spacing * 2)
+                  height: 1
+                }
+
+                ToggleSwitch {
+                  id: vfsSwitch
+                  anchors.verticalCenter: parent.verticalCenter
+                  checked: cloud.vfsEnabled
+                  busy: cloud.busy
+                  trackHeight: Math.max(20, Math.round(Style.spacing.controlHeight * 0.5))
+                  foreground: root.foreground
+                  onToggled: cloud.setVirtualFiles(!cloud.vfsEnabled)
+
+                  PanelToolTip {
+                    visible: vfsSwitch.containsMouse
+                    text: cloud.vfsEnabled
+                      ? "Keep full copies again. Files that are online only will download."
+                      : "Keep files online until opened. Selective sync is replaced by placeholders."
+                    fontFamily: root.fontFamily
+                  }
                 }
               }
             }

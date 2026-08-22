@@ -824,6 +824,14 @@ def main():
       return
     print("Could not dismiss the notice", file=sys.stderr)
     raise SystemExit(1)
+  if len(sys.argv) > 1 and sys.argv[1] == "--quota":
+    account = read_account()
+    quota = fetch_server_quota(account, keyring_passwords(account)) if client_running() else None
+    payload = {"ok": True}
+    if quota is not None:
+      payload["quota"] = quota
+    print(json.dumps(payload))
+    return
   if len(sys.argv) > 1 and sys.argv[1] == "--mounts":
     account = read_account()
     print(json.dumps({"ok": True, "mounts": fetch_mount_types(account, keyring_passwords(account))}))

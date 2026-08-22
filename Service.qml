@@ -29,6 +29,7 @@ Item {
   property double activitiesFetchedAt: 0
   property bool notificationRefreshing: false
   property double notificationsFetchedAt: 0
+  property double quotaFetchedAt: 0
   property bool fileRefreshing: false
   property double filesFetchedAt: 0
   property bool paused: false
@@ -56,7 +57,7 @@ Item {
   property string lastError: ""
   readonly property string helperPath: Model.filePath(Qt.resolvedUrl("status.py"))
   readonly property bool active: _desired === -1 ? running : _desired === 1
-  readonly property bool busy: statusProcess.running || activityProcess.running || notificationProcess.running || fileProcess.running || controlProcess.running || opProcess.running
+  readonly property bool busy: statusProcess.running || activityProcess.running || notificationProcess.running || fileProcess.running || controlProcess.running || opProcess.running || quotaProcess.running
   readonly property int refreshIntervalSec: intSetting("refreshIntervalSec", 30, 10, 3600)
   readonly property bool notificationsEnabled: setting("notificationsEnabled", true) === true
   readonly property int storageBudgetGb: intSetting("storageBudgetGb", 0, 0, 1000000)
@@ -103,6 +104,13 @@ Item {
     notificationError = ""
     notificationProcess.command = ["python3", helperPath, "40", "--notifications"]
     notificationProcess.running = true
+  }
+
+  function refreshQuota(force) {
+    if (quotaProcess.running || helperPath === "" || !running) return
+    if (!force && quotaFetchedAt > 0 && Date.now() - quotaFetchedAt < 300000) return
+    quotaProcess.command = ["python3", helperPath, "--quota"]
+    quotaProcess.running = true
   }
 
   function dismissNotification(id) {
@@ -361,6 +369,21 @@ Item {
       root.activityRefreshing = false
       if (exitCode === 0) root.applyActivities(activityOut.text)
       else root.activityError = String(activityErr.text || activityOut.text || "Could not read Nextcloud activities").trim()
+    }
+  }
+
+  Process {
+    id: quotaProcess
+    running: false
+    command: []
+    stdout: StdioCollector { id: quotaOut; waitForEnd: true }
+    stderr: StdioCollector { waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) return
+      var parsed = Model.parseStatus(quotaOut.text)
+      if (!parsed.ok) return
+      root.applyQuota(parsed)
+      if (parsed.quota) root.quotaFetchedAt = Date.now()
     }
   }
 

@@ -66,7 +66,10 @@ state; existing client accounts are picked up as-is.
   limit that still applies, or warning when none does), and when the sync disk
   drops below 5 GB free. Both read local client settings only. The advisory can
   be dismissed with its ✕ and stays dismissed; the urgent ones cannot.
-- **On-demand files** can be switched on and off from the panel when the client
+- **Advanced** hides the settings you rarely touch behind one click at the
+  bottom of the summary: the account name, the local folder path, and the
+  on-demand files switch. Click the row, press Enter on it, or press `a`.
+- **On-demand files** can be switched on and off from Advanced when the client
   ships the `xattr` virtual-files plugin. On-demand keeps files on the server
   until you open them, which also stops new team folders and external storages
   from filling the disk. Switching restarts the client, and turning it back off
