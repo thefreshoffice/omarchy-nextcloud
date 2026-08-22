@@ -97,6 +97,95 @@ def open_settings():
   return False
 
 
+# Settings the panel is allowed to change, mapped to their [General] keys.
+# Anything outside this table is rejected, so a malformed request cannot
+# reach arbitrary parts of the client configuration.
+CLIENT_SETTINGS = {
+  "confirmExternalStorage": "bool",
+  "useNewBigFolderSizeLimit": "bool",
+  "newBigFolderSizeLimit": "int",
+  "moveToTrash": "bool",
+  "optionalServerNotifications": "bool",
+  "promptDeleteAllFiles": "bool",
+}
+
+
+def read_client_settings():
+  path = Path.home() / ".config" / "Nextcloud" / "nextcloud.cfg"
+  parser = configparser.RawConfigParser(strict=False)
+  try:
+    parser.read(path, encoding="utf-8")
+  except (OSError, configparser.Error):
+    return {}
+  general = parser["General"] if parser.has_section("General") else {}
+  values = {}
+  for key, kind in CLIENT_SETTINGS.items():
+    raw = str(general.get(key, "")).strip()
+    if kind == "bool":
+      values[key] = raw.lower() in ("true", "1", "yes") if raw else key in ("confirmExternalStorage", "useNewBigFolderSizeLimit", "promptDeleteAllFiles", "optionalServerNotifications")
+    else:
+      try:
+        values[key] = int(raw) if raw else 500
+      except ValueError:
+        values[key] = 500
+  return values
+
+
+def set_client_setting(key, value):
+  """Write one whitelisted key into [General].
+
+  The client merges external changes instead of overwriting them, so this is
+  safe while it runs; settings read only at start-up need a restart to apply.
+  """
+  kind = CLIENT_SETTINGS.get(key)
+  if kind is None:
+    return False, "Unknown setting"
+  if kind == "bool":
+    if value not in ("true", "false"):
+      return False, "Invalid value"
+    text = value
+  else:
+    try:
+      number = int(value)
+    except (TypeError, ValueError):
+      return False, "Invalid value"
+    if not 0 <= number <= 1000000:
+      return False, "Value out of range"
+    text = str(number)
+  path = Path.home() / ".config" / "Nextcloud" / "nextcloud.cfg"
+  try:
+    lines = path.read_text(encoding="utf-8").splitlines()
+  except OSError:
+    return False, "Could not read the Nextcloud configuration"
+  section = ""
+  replaced = False
+  output = []
+  for line in lines:
+    stripped = line.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+      if section == "General" and not replaced:
+        output.append(key + "=" + text)
+        replaced = True
+      section = stripped[1:-1]
+    elif section == "General" and stripped.split("=", 1)[0].strip() == key:
+      if replaced:
+        continue
+      output.append(key + "=" + text)
+      replaced = True
+      continue
+    output.append(line)
+  if not replaced:
+    if section == "General":
+      output.append(key + "=" + text)
+    else:
+      return False, "Could not find the General section"
+  try:
+    path.write_text("\n".join(output) + "\n", encoding="utf-8")
+  except OSError:
+    return False, "Could not update the Nextcloud configuration"
+  return True, ""
+
+
 def launch_detached(command):
   """Start a program that outlives this helper (uwsm-app stays attached otherwise)."""
   try:
@@ -813,6 +902,12 @@ def main():
       return
     print("Could not change the Nextcloud sync state", file=sys.stderr)
     raise SystemExit(1)
+  if len(sys.argv) > 3 and sys.argv[1] == "--set":
+    ok, message = set_client_setting(sys.argv[2], sys.argv[3])
+    if ok:
+      return
+    print(message or "Could not change the setting", file=sys.stderr)
+    raise SystemExit(1)
   if len(sys.argv) > 2 and sys.argv[1] == "--vfs":
     ok, message = set_virtual_files(sys.argv[2] == "on")
     if ok:
@@ -934,7 +1029,8 @@ def main():
   print(json.dumps({"ok": True, "installed": installed, "running": running, "authenticated": authenticated, "syncing": syncing, "syncError": sync_error, "paused": paused, "statusText": status_text, "accountPath": account_path, "serverUrl": account.get("serverUrl", ""), "displayName": account.get("displayName", ""), "authBlocked": blocked_for > 0, "authMessage": RATE_LIMIT_MESSAGE if blocked_for > 0 else "",
                     "vfsMode": account.get("vfsMode", "off"), "autoSyncNewMounts": account.get("autoSyncNewMounts", False),
                     "bigFolderLimitMb": account.get("bigFolderLimitMb", 0), "diskFreeBytes": disk_free,
-                    "vfsAvailable": xattr_vfs_available(), "dismissedNotices": read_dismissed_notices()}))
+                    "vfsAvailable": xattr_vfs_available(), "dismissedNotices": read_dismissed_notices(),
+                    "clientSettings": read_client_settings()}))
 
 
 if __name__ == "__main__":

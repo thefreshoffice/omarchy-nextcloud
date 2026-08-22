@@ -105,7 +105,7 @@ Panel {
   }
 
   function listVisible() {
-    return cloud.authenticated && cloud.active
+    return cloud.authenticated && cloud.active && !advancedOpen
   }
 
   function listCount() {
@@ -160,6 +160,11 @@ Panel {
     focusSection = "advanced"
   }
 
+  onAdvancedOpenChanged: {
+    panelFlick.contentY = 0
+    if (cursorActive) ensureCursor()
+  }
+
   function selectAction(index) {
     cursorActive = true
     focusSection = "actions"
@@ -194,7 +199,7 @@ Panel {
     // the empty tab with no way back.
     if (focusSection === "list" && !listVisible()) focusSection = "actions"
     if (focusSection === "conflicts" && cloud.conflicts.length === 0) focusSection = "actions"
-    if (focusSection === "advanced" && !listVisible()) focusSection = "actions"
+    if (focusSection === "advanced" && !(cloud.authenticated && cloud.active)) focusSection = "actions"
     if (focusSection === "actions" && !actionEnabled(actionIndex)) {
       var index = firstEnabledAction()
       if (index !== -1) actionIndex = index
@@ -225,7 +230,7 @@ Panel {
       if (dy < 0) setHeaderCursor()
       else if (dy > 0) {
         if (cloud.conflicts.length > 0) selectConflict(0)
-        else if (listVisible()) selectAdvanced()
+        else if (cloud.authenticated && cloud.active) selectAdvanced()
       }
       return
     }
@@ -245,7 +250,7 @@ Panel {
         if (firstEnabledAction() !== -1) { focusSection = "actions"; actionIndex = firstEnabledAction(); panelFlick.contentY = 0 }
         else setHeaderCursor()
       } else if (dy > 0 && conflictIndex >= visibleConflicts.length - 1) {
-        if (listVisible()) selectAdvanced()
+        if (cloud.authenticated && cloud.active) selectAdvanced()
       } else {
         selectConflict(conflictIndex + dy)
       }
@@ -253,7 +258,7 @@ Panel {
     }
     if (focusSection === "list") {
       if (dy < 0 && listIndex() === 0) {
-        if (listVisible()) selectAdvanced()
+        if (cloud.authenticated && cloud.active) selectAdvanced()
         else if (visibleConflicts.length > 0) selectConflict(visibleConflicts.length - 1)
         else if (firstEnabledAction() !== -1) { focusSection = "actions"; actionIndex = firstEnabledAction(); panelFlick.contentY = 0 }
         else setHeaderCursor()
@@ -594,7 +599,7 @@ Panel {
             spacing: Style.space(8)
 
             QuickAction { index: 0; label: "Folder"; iconText: "󰉋"; enabled: cloud.authenticated; onTriggered: cloud.openFolder() }
-            QuickAction { index: 1; label: "Settings"; iconText: "󰒓"; enabled: cloud.running; onTriggered: cloud.openSettings() }
+            QuickAction { index: 1; label: "Advanced"; iconText: "󰒓"; enabled: cloud.authenticated; onTriggered: root.advancedOpen = !root.advancedOpen }
             QuickAction { index: 2; label: "Web"; iconText: "󰖟"; enabled: cloud.safeServerUrl !== ""; onTriggered: cloud.openServer() }
             QuickAction { index: 3; label: "Refresh"; iconText: "󰑐"; spinning: root.refreshHold; onTriggered: if (!cloud.busy) root.refreshVisible() }
           }
@@ -724,59 +729,13 @@ Panel {
               }
             }
 
-            Column {
-              visible: root.advancedOpen
-              width: parent.width
-              spacing: Style.spacing.labelGap
-
-              InfoPair { label: "Account"; value: cloud.displayName || "Connected" }
-              InfoPair { label: "Local folder"; value: cloud.accountPath }
-
-              Row {
-                visible: cloud.vfsAvailable
-                width: parent.width
-                spacing: Style.space(8)
-
-                Text {
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: "On-demand files"
-                  color: root.foreground
-                  opacity: 0.6
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                }
-
-                Item {
-                  width: Math.max(0, parent.width - parent.children[0].implicitWidth - vfsSwitch.width - parent.spacing * 2)
-                  height: 1
-                }
-
-                ToggleSwitch {
-                  id: vfsSwitch
-                  anchors.verticalCenter: parent.verticalCenter
-                  checked: cloud.vfsEnabled
-                  busy: cloud.busy
-                  trackHeight: Math.max(20, Math.round(Style.spacing.controlHeight * 0.5))
-                  foreground: root.foreground
-                  onToggled: cloud.setVirtualFiles(!cloud.vfsEnabled)
-
-                  PanelToolTip {
-                    visible: vfsSwitch.containsMouse
-                    text: cloud.vfsEnabled
-                      ? "Keep full copies again. Files that are online only will download."
-                      : "Keep files online until opened. Selective sync is replaced by placeholders."
-                    fontFamily: root.fontFamily
-                  }
-                }
-              }
-            }
           }
 
           PanelSeparator { visible: cloud.authenticated && cloud.active; foreground: root.foreground }
 
           Row {
             id: activitySwitch
-            visible: cloud.authenticated && cloud.active
+            visible: cloud.authenticated && cloud.active && !root.advancedOpen
             width: parent.width
             spacing: Style.spacing.md
 
@@ -848,7 +807,107 @@ Panel {
             spacing: Style.space(12)
 
             Column {
-              visible: cloud.authenticated && cloud.active && root.activityView === "recent"
+              visible: root.advancedOpen
+              width: parent.width
+              spacing: Style.spacing.labelGap
+
+              InfoPair { label: "Account"; value: cloud.displayName || "Connected" }
+              InfoPair { label: "Local folder"; value: cloud.accountPath }
+
+              SettingRow {
+                visible: cloud.vfsAvailable
+                label: "On-demand files"
+                checked: cloud.vfsEnabled
+                hint: cloud.vfsEnabled
+                  ? "Keep full copies again. Files that are online only will download."
+                  : "Keep files online until opened. Restarts the client."
+                onToggled: cloud.setVirtualFiles(!cloud.vfsEnabled)
+              }
+
+              SettingRow {
+                label: "Ask before new shared folders sync"
+                checked: cloud.clientSetting("confirmExternalStorage", true)
+                hint: "Confirm before new team folders and external storage download."
+                onToggled: cloud.setClientSetting("confirmExternalStorage", !cloud.clientSetting("confirmExternalStorage", true) ? "true" : "false")
+              }
+
+              SettingRow {
+                label: "Ask before large folders sync"
+                checked: cloud.clientSetting("useNewBigFolderSizeLimit", true)
+                hint: "Confirm before downloading a newly discovered folder over the size limit."
+                onToggled: cloud.setClientSetting("useNewBigFolderSizeLimit", !cloud.clientSetting("useNewBigFolderSizeLimit", true) ? "true" : "false")
+              }
+
+              Row {
+                visible: cloud.clientSetting("useNewBigFolderSizeLimit", true)
+                width: parent.width
+                spacing: Style.space(8)
+
+                Text {
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: "Large folder limit"
+                  color: root.foreground
+                  opacity: 0.6
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+
+                Item {
+                  width: Math.max(0, parent.width - parent.children[0].implicitWidth - limitField.width - parent.spacing * 2)
+                  height: 1
+                }
+
+                NumberField {
+                  id: limitField
+                  anchors.verticalCenter: parent.verticalCenter
+                  value: cloud.clientSetting("newBigFolderSizeLimit", 500)
+                  from: 0
+                  to: 1000000
+                  stepSize: 50
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.bodySmall
+                  onModified: function(value) { cloud.setClientSetting("newBigFolderSizeLimit", value) }
+                }
+              }
+
+              SettingRow {
+                label: "Deleted files go to trash"
+                checked: cloud.clientSetting("moveToTrash", false)
+                hint: "Move files deleted on the server to the local trash instead of removing them."
+                onToggled: cloud.setClientSetting("moveToTrash", !cloud.clientSetting("moveToTrash", false) ? "true" : "false")
+              }
+
+              SettingRow {
+                label: "Confirm mass deletions"
+                checked: cloud.clientSetting("promptDeleteAllFiles", true)
+                hint: "Ask before applying a sync that would delete all files."
+                onToggled: cloud.setClientSetting("promptDeleteAllFiles", !cloud.clientSetting("promptDeleteAllFiles", true) ? "true" : "false")
+              }
+
+              SettingRow {
+                label: "Server notifications"
+                checked: cloud.clientSetting("optionalServerNotifications", true)
+                hint: "Show notifications the Nextcloud server sends to this device."
+                onToggled: cloud.setClientSetting("optionalServerNotifications", !cloud.clientSetting("optionalServerNotifications", true) ? "true" : "false")
+              }
+
+              Button {
+                width: parent.width
+                text: "Open Nextcloud settings"
+                iconText: "󰒓"
+                bordered: true
+                enabled: cloud.running
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                verticalPadding: Style.spacing.controlPaddingY
+                onClicked: { cloud.openSettings(); root.close() }
+              }
+            }
+
+            Column {
+              visible: cloud.authenticated && cloud.active && root.activityView === "recent" && !root.advancedOpen
               width: parent.width
               spacing: Style.space(10)
 
@@ -880,7 +939,7 @@ Panel {
             }
 
             Column {
-              visible: cloud.authenticated && cloud.active && root.activityView === "activities"
+              visible: cloud.authenticated && cloud.active && root.activityView === "activities" && !root.advancedOpen
               width: parent.width
               spacing: Style.space(6)
 
@@ -913,7 +972,7 @@ Panel {
             }
 
             Column {
-              visible: cloud.authenticated && cloud.active && root.activityView === "notifications"
+              visible: cloud.authenticated && cloud.active && root.activityView === "notifications" && !root.advancedOpen
               width: parent.width
               spacing: Style.space(6)
 
@@ -946,6 +1005,48 @@ Panel {
             }
           }
         }
+      }
+    }
+  }
+
+  component SettingRow: Row {
+    id: settingRow
+    property string label: ""
+    property string hint: ""
+    property bool checked: false
+    signal toggled()
+    width: parent.width
+    spacing: Style.space(8)
+
+    Text {
+      anchors.verticalCenter: parent.verticalCenter
+      text: settingRow.label
+      color: root.foreground
+      opacity: 0.6
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+      width: Math.min(implicitWidth, settingRow.width - settingToggle.width - settingRow.spacing)
+      elide: Text.ElideRight
+    }
+
+    Item {
+      width: Math.max(0, settingRow.width - settingRow.children[0].width - settingToggle.width - settingRow.spacing * 2)
+      height: 1
+    }
+
+    ToggleSwitch {
+      id: settingToggle
+      anchors.verticalCenter: parent.verticalCenter
+      checked: settingRow.checked
+      busy: cloud.busy
+      trackHeight: Math.max(20, Math.round(Style.spacing.controlHeight * 0.5))
+      foreground: root.foreground
+      onToggled: settingRow.toggled()
+
+      PanelToolTip {
+        visible: settingToggle.containsMouse && settingRow.hint !== ""
+        text: settingRow.hint
+        fontFamily: root.fontFamily
       }
     }
   }

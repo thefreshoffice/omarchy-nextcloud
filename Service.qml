@@ -20,6 +20,7 @@ Item {
   property double diskFreeBytes: 0
   property bool vfsAvailable: false
   property var dismissedNotices: []
+  property var clientSettings: ({})
   readonly property bool vfsEnabled: vfsMode !== "" && vfsMode !== "off"
   // Warn while the disk still has room to recover, not once it is already full.
   readonly property bool diskLow: diskFreeBytes > 0 && diskFreeBytes < 5368709120
@@ -139,6 +140,18 @@ Item {
     opProcess.running = true
   }
 
+  function clientSetting(name, fallback) {
+    var value = clientSettings ? clientSettings[name] : undefined
+    return value === undefined || value === null ? fallback : value
+  }
+
+  function setClientSetting(name, value) {
+    if (opProcess.running || helperPath === "") return
+    opProcess.onDone = function() { refresh() }
+    opProcess.command = ["python3", helperPath, "--set", String(name), String(value)]
+    opProcess.running = true
+  }
+
   function setVirtualFiles(enabled) {
     if (opProcess.running || helperPath === "" || !installed) return
     actionStatus = enabled ? "Switching to on-demand files…" : "Downloading all files…"
@@ -207,6 +220,7 @@ Item {
     diskFreeBytes = Number(parsed.diskFreeBytes || 0)
     vfsAvailable = parsed.vfsAvailable === true
     dismissedNotices = parsed.dismissedNotices || []
+    clientSettings = parsed.clientSettings || ({})
     paused = parsed.paused === true
     statusText = String(parsed.statusText || "Unavailable")
     accountPath = String(parsed.accountPath || "")

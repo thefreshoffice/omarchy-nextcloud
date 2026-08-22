@@ -66,9 +66,16 @@ state; existing client accounts are picked up as-is.
   limit that still applies, or warning when none does), and when the sync disk
   drops below 5 GB free. Both read local client settings only. The advisory can
   be dismissed with its ✕ and stays dismissed; the urgent ones cannot.
-- **Advanced** hides the settings you rarely touch behind one click at the
-  bottom of the summary: the account name, the local folder path, and the
-  on-demand files switch. Click the row, press Enter on it, or press `a`.
+- **Advanced** replaces the old Settings shortcut. One click opens a settings
+  page in place of the file list: account name, local folder, on-demand files,
+  whether new shared or large folders ask before syncing (with the size limit),
+  whether deleted files go to the trash, mass-deletion confirmation, and server
+  notifications — plus a button to open the client's own settings dialog for
+  anything not covered. Open it from the Advanced quick action, the disclosure
+  row, Enter on that row, or `a`. Settings are written straight into the
+  client's configuration, which merges external changes, so they survive the
+  client writing its own settings; entries read only at start-up (like
+  on-demand files) restart the client to apply.
 - **On-demand files** can be switched on and off from Advanced when the client
   ships the `xattr` virtual-files plugin. On-demand keeps files on the server
   until you open them, which also stops new team folders and external storages
