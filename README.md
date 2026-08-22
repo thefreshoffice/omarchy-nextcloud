@@ -64,9 +64,14 @@ state; existing client accounts are picked up as-is.
   that can fill the disk unattended: when new team folders and external
   storages are set to sync without confirmation (naming the big-folder size
   limit that still applies, or warning when none does), and when the sync disk
-  drops below 5 GB free. Both read local client settings only.
-- **On-demand files** are reported when the account uses virtual files, so you
-  can tell at a glance whether files are placeholders or full copies.
+  drops below 5 GB free. Both read local client settings only. The advisory can
+  be dismissed with its ✕ and stays dismissed; the urgent ones cannot.
+- **On-demand files** can be switched on and off from the panel when the client
+  ships the `xattr` virtual-files plugin. On-demand keeps files on the server
+  until you open them, which also stops new team folders and external storages
+  from filling the disk. Switching restarts the client, and turning it back off
+  downloads everything that is currently online-only. The `suffix` plugin is
+  deliberately not offered: it renames every file on disk.
 - **Sync errors** reported by the client turn the bar icon and its badge dot
   urgent, color the panel header, and raise a one-shot urgent notification
   when the account enters the error state.

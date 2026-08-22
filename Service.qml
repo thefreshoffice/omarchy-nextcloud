@@ -18,6 +18,8 @@ Item {
   property bool autoSyncNewMounts: false
   property int bigFolderLimitMb: 0
   property double diskFreeBytes: 0
+  property bool vfsAvailable: false
+  property var dismissedNotices: []
   readonly property bool vfsEnabled: vfsMode !== "" && vfsMode !== "off"
   // Warn while the disk still has room to recover, not once it is already full.
   readonly property bool diskLow: diskFreeBytes > 0 && diskFreeBytes < 5368709120
@@ -118,6 +120,25 @@ Item {
     opProcess.running = true
   }
 
+  function noticeDismissed(key) {
+    return dismissedNotices.indexOf(key) !== -1
+  }
+
+  function dismissNotice(key) {
+    if (opProcess.running || helperPath === "") return
+    opProcess.onDone = function() { refresh() }
+    opProcess.command = ["python3", helperPath, "--dismiss-notice", String(key)]
+    opProcess.running = true
+  }
+
+  function setVirtualFiles(enabled) {
+    if (opProcess.running || helperPath === "" || !installed) return
+    actionStatus = enabled ? "Switching to on-demand files…" : "Downloading all files…"
+    opProcess.onDone = function() { actionStatus = ""; delayedRefresh.restart() }
+    opProcess.command = ["python3", helperPath, "--vfs", enabled ? "on" : "off"]
+    opProcess.running = true
+  }
+
   function togglePaused() {
     setSyncPaused(!paused)
   }
@@ -176,6 +197,8 @@ Item {
     autoSyncNewMounts = parsed.autoSyncNewMounts === true
     bigFolderLimitMb = Number(parsed.bigFolderLimitMb || 0)
     diskFreeBytes = Number(parsed.diskFreeBytes || 0)
+    vfsAvailable = parsed.vfsAvailable === true
+    dismissedNotices = parsed.dismissedNotices || []
     paused = parsed.paused === true
     statusText = String(parsed.statusText || "Unavailable")
     accountPath = String(parsed.accountPath || "")

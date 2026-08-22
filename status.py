@@ -97,6 +97,66 @@ def open_settings():
   return False
 
 
+def launch_detached(command):
+  """Start a program that outlives this helper (uwsm-app stays attached otherwise)."""
+  try:
+    subprocess.Popen(command, start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return True
+  except OSError:
+    return False
+
+
+def xattr_vfs_available():
+  """The xattr plugin keeps real filenames; the suffix plugin renames every file."""
+  roots = ("/usr/lib/qt6/plugins", "/usr/lib64/qt6/plugins", "/usr/lib/qt/plugins", "/usr/lib/nextcloud")
+  return any(os.path.exists(os.path.join(root, "nextcloudsync_vfs_xattr.so")) for root in roots)
+
+
+def set_virtual_files(enabled):
+  """Switch the sync folder between full copies and on-demand placeholders.
+
+  The client reads this at start-up, so it has to be stopped while the
+  configuration changes.
+  """
+  if enabled and not xattr_vfs_available():
+    return False, "This Nextcloud Desktop build has no on-demand file support"
+  config = Path.home() / ".config" / "Nextcloud" / "nextcloud.cfg"
+  try:
+    original = config.read_text(encoding="utf-8")
+  except OSError:
+    return False, "Could not read the Nextcloud configuration"
+  was_running = client_running()
+  if was_running:
+    command_output(["nextcloud", "--quit"], timeout=15)
+    for _ in range(30):
+      if not client_running():
+        break
+      time.sleep(0.5)
+    else:
+      return False, "Nextcloud Desktop did not stop"
+  mode = "xattr" if enabled else "off"
+  lines = []
+  seen_vfs = False
+  for line in original.splitlines():
+    if line.startswith("0\\Folders\\1\\virtualFilesMode="):
+      lines.append("0\\Folders\\1\\virtualFilesMode=" + mode)
+      seen_vfs = True
+    elif line.startswith("isVfsEnabled="):
+      lines.append("isVfsEnabled=" + ("true" if enabled else "false"))
+    else:
+      lines.append(line)
+  if not seen_vfs:
+    return False, "Could not find the sync folder in the Nextcloud configuration"
+  try:
+    config.write_text("\n".join(lines) + "\n", encoding="utf-8")
+  except OSError:
+    return False, "Could not update the Nextcloud configuration"
+  if was_running:
+    launch_detached(["uwsm-app", "--", "nextcloud", "--background"])
+  return True, ""
+
+
 def client_running():
   code, output = command_output(["pgrep", "-x", "nextcloud"])
   return code == 0 and bool(output)
@@ -378,6 +438,31 @@ def dismiss_server_notification(account, notification_id, passwords):
   endpoint = server_url + "/ocs/v2.php/apps/notifications/api/v2/notifications/" + str(notification_id) + "?format=json"
   _, error = ocs_json(account, endpoint, passwords, "notification", method="DELETE")
   return error
+
+
+NOTICES_PATH = STATE_DIR / "notices.json"
+
+
+def read_dismissed_notices():
+  try:
+    keys = json.loads(NOTICES_PATH.read_text(encoding="utf-8"))
+    return sorted({str(k) for k in keys}) if isinstance(keys, list) else []
+  except (OSError, ValueError, TypeError, json.JSONDecodeError):
+    return []
+
+
+def dismiss_notice(key):
+  key = str(key).strip()
+  if not re.fullmatch(r"[a-z0-9-]{1,40}", key):
+    return False
+  keys = set(read_dismissed_notices())
+  keys.add(key)
+  try:
+    STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    NOTICES_PATH.write_text(json.dumps(sorted(keys)) + "\n", encoding="utf-8")
+  except OSError:
+    return False
+  return True
 
 
 MOUNTS_PATH = STATE_DIR / "mounts.json"
@@ -728,6 +813,17 @@ def main():
       return
     print("Could not change the Nextcloud sync state", file=sys.stderr)
     raise SystemExit(1)
+  if len(sys.argv) > 2 and sys.argv[1] == "--vfs":
+    ok, message = set_virtual_files(sys.argv[2] == "on")
+    if ok:
+      return
+    print(message or "Could not change on-demand file mode", file=sys.stderr)
+    raise SystemExit(1)
+  if len(sys.argv) > 2 and sys.argv[1] == "--dismiss-notice":
+    if dismiss_notice(sys.argv[2]):
+      return
+    print("Could not dismiss the notice", file=sys.stderr)
+    raise SystemExit(1)
   if len(sys.argv) > 1 and sys.argv[1] == "--mounts":
     account = read_account()
     print(json.dumps({"ok": True, "mounts": fetch_mount_types(account, keyring_passwords(account))}))
@@ -829,7 +925,8 @@ def main():
     disk_free = 0
   print(json.dumps({"ok": True, "installed": installed, "running": running, "authenticated": authenticated, "syncing": syncing, "syncError": sync_error, "paused": paused, "statusText": status_text, "accountPath": account_path, "serverUrl": account.get("serverUrl", ""), "displayName": account.get("displayName", ""), "authBlocked": blocked_for > 0, "authMessage": RATE_LIMIT_MESSAGE if blocked_for > 0 else "",
                     "vfsMode": account.get("vfsMode", "off"), "autoSyncNewMounts": account.get("autoSyncNewMounts", False),
-                    "bigFolderLimitMb": account.get("bigFolderLimitMb", 0), "diskFreeBytes": disk_free}))
+                    "bigFolderLimitMb": account.get("bigFolderLimitMb", 0), "diskFreeBytes": disk_free,
+                    "vfsAvailable": xattr_vfs_available(), "dismissedNotices": read_dismissed_notices()}))
 
 
 if __name__ == "__main__":

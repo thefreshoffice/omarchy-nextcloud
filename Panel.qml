@@ -537,7 +537,9 @@ Panel {
           }
 
           Notice {
-            visible: cloud.autoSyncNewMounts && (cloud.teamFolders > 0 || cloud.externalBytes > 0) && !cloud.vfsEnabled
+            dismissKey: "autosync-mounts"
+            visible: cloud.autoSyncNewMounts && (cloud.teamFolders > 0 || cloud.externalBytes > 0)
+              && !cloud.vfsEnabled && !cloud.noticeDismissed("autosync-mounts")
             tone: root.dim
             iconText: "󰋼"
             message: cloud.bigFolderLimitMb > 0
@@ -619,7 +621,43 @@ Panel {
               value: cloud.teamFolders + (cloud.teamFolders === 1 ? " folder · " : " folders · ") + Model.formatBytes(cloud.teamBytes)
             }
             InfoPair { visible: cloud.externalBytes > 0; label: "External storage"; value: Model.formatBytes(cloud.externalBytes) }
-            InfoPair { visible: cloud.vfsEnabled; label: "On-demand files"; value: cloud.vfsMode === "xattr" ? "On (file manager)" : "On (" + cloud.vfsMode + ")" }
+            Row {
+              visible: cloud.vfsAvailable && cloud.authenticated
+              width: parent.width
+              spacing: Style.space(8)
+
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: "On-demand files"
+                color: root.foreground
+                opacity: 0.6
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+              }
+
+              Item {
+                width: Math.max(0, parent.width - parent.children[0].implicitWidth - vfsSwitch.width - parent.spacing * 2)
+                height: 1
+              }
+
+              ToggleSwitch {
+                id: vfsSwitch
+                anchors.verticalCenter: parent.verticalCenter
+                checked: cloud.vfsEnabled
+                busy: cloud.busy
+                trackHeight: Math.max(20, Math.round(Style.spacing.controlHeight * 0.5))
+                foreground: root.foreground
+                onToggled: cloud.setVirtualFiles(!cloud.vfsEnabled)
+
+                PanelToolTip {
+                  visible: vfsSwitch.containsMouse
+                  text: cloud.vfsEnabled
+                    ? "Keep full copies again. Files that are online only will download."
+                    : "Keep files online until opened. Selective sync is replaced by placeholders."
+                  fontFamily: root.fontFamily
+                }
+              }
+            }
             InfoPair { visible: cloud.quotaKnown; label: "Server storage"; value: root.quotaText }
 
             Item {
@@ -828,27 +866,42 @@ Panel {
   }
 
   component Notice: Row {
+    id: notice
     property string iconText: "󰀦"
     property color tone: root.urgent
     property string message: ""
+    property string dismissKey: ""
     width: parent.width
     spacing: Style.space(8)
 
     Text {
-      text: parent.iconText
-      color: parent.tone
+      anchors.verticalCenter: parent.verticalCenter
+      text: notice.iconText
+      color: notice.tone
       font.family: root.fontFamily
       font.pixelSize: Style.font.icon
     }
 
     Text {
-      width: parent.width - Style.space(8) - Style.font.icon
-      text: parent.message
-      color: parent.tone
+      anchors.verticalCenter: parent.verticalCenter
+      width: notice.width - Style.space(8) * 2 - Style.font.icon - (notice.dismissKey !== "" ? Style.space(26) : 0)
+      text: notice.message
+      color: notice.tone
       font.family: root.fontFamily
       font.pixelSize: Style.font.bodySmall
       wrapMode: Text.WordWrap
       textFormat: Text.PlainText
+    }
+
+    PanelActionButton {
+      anchors.verticalCenter: parent.verticalCenter
+      visible: notice.dismissKey !== ""
+      iconText: "󰅖"
+      tooltipText: "Dismiss this notice"
+      foreground: root.foreground
+      fontFamily: root.fontFamily
+      fontSize: Style.font.bodySmall
+      onClicked: cloud.dismissNotice(notice.dismissKey)
     }
   }
 
