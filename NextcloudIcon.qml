@@ -8,18 +8,19 @@ import qs.Commons
 // strokes just touch it. The logo has no bar joining the rings.
 Item {
   id: root
+  // The mark is 851x388 in the source art: wide and short. Bar icons line up
+  // by width, so iconSize sets the overall width and the height follows.
   property real iconSize: Style.font.icon
   property color color: Color.foreground
 
-  // Height is the centre ring's outer diameter (388 units in the source art).
-  readonly property real unit: iconSize / 388
+  readonly property real unit: iconSize / 851
   readonly property real stroke: 74 * unit
   readonly property real centerRadius: 157 * unit
   readonly property real sideRadius: 89.5 * unit
   readonly property real sideOffset: 300.5 * unit
 
-  width: 851 * unit
-  height: iconSize
+  width: iconSize
+  height: 388 * unit
   implicitWidth: width
   implicitHeight: height
 
