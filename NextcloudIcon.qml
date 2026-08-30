@@ -2,12 +2,23 @@ import QtQuick
 import QtQuick.Shapes
 import qs.Commons
 
+// Proportions measured from the official mark shipped with Nextcloud Desktop
+// (/usr/share/icons/hicolor/1024x1024/apps/Nextcloud.png): three rings of
+// uniform stroke, a large centre ring flanked by two smaller ones whose
+// strokes just touch it. The logo has no bar joining the rings.
 Item {
   id: root
   property real iconSize: Style.font.icon
   property color color: Color.foreground
 
-  width: iconSize * 1.35
+  // Height is the centre ring's outer diameter (388 units in the source art).
+  readonly property real unit: iconSize / 388
+  readonly property real stroke: 74 * unit
+  readonly property real centerRadius: 157 * unit
+  readonly property real sideRadius: 89.5 * unit
+  readonly property real sideOffset: 300.5 * unit
+
+  width: 851 * unit
   height: iconSize
   implicitWidth: width
   implicitHeight: height
@@ -15,32 +26,21 @@ Item {
   Shape {
     anchors.fill: parent
     antialiasing: true
+    preferredRendererType: Shape.CurveRenderer
     layer.enabled: true
     layer.samples: 4
 
-    ShapePath {
-      strokeColor: root.color
-      strokeWidth: Math.max(1.5, root.iconSize * 0.12)
-      fillColor: "transparent"
-      capStyle: ShapePath.RoundCap
-      startX: root.width * 0.28
-      startY: root.height * 0.50
-      PathLine { x: root.width * 0.43; y: root.height * 0.50 }
-      PathLine { x: root.width * 0.57; y: root.height * 0.50 }
-      PathLine { x: root.width * 0.72; y: root.height * 0.50 }
-    }
-
-    Circle { cx: root.width * 0.20; cy: root.height * 0.50; radius: root.iconSize * 0.18 }
-    Circle { cx: root.width * 0.50; cy: root.height * 0.50; radius: root.iconSize * 0.25 }
-    Circle { cx: root.width * 0.80; cy: root.height * 0.50; radius: root.iconSize * 0.18 }
+    Ring { cx: root.width / 2 - root.sideOffset; radius: root.sideRadius }
+    Ring { cx: root.width / 2; radius: root.centerRadius }
+    Ring { cx: root.width / 2 + root.sideOffset; radius: root.sideRadius }
   }
 
-  component Circle: ShapePath {
+  component Ring: ShapePath {
     property real cx: 0
-    property real cy: 0
     property real radius: 0
+    readonly property real cy: root.height / 2
     strokeColor: root.color
-    strokeWidth: Math.max(1.5, root.iconSize * 0.12)
+    strokeWidth: root.stroke
     fillColor: "transparent"
     capStyle: ShapePath.RoundCap
     startX: cx + radius
