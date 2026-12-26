@@ -14,7 +14,7 @@ and shortcuts for the local folder, settings, and the configured server.
   controls. It is detected at runtime: without it the widget still installs
   and runs, and the panel offers a one-click install of the
   `nextcloud-client` package through the Omarchy package manager.
-- Python 3, `busctl`, `gdbus`, `secret-tool`, `notify-send`, and Nautilus —
+- Python 3, `busctl`, `gdbus`, `secret-tool`, `notify-send`, and `xdg-open` —
   all included in a stock Omarchy install. `secret-tool` and `gdbus` serve
   the native Settings action and on-demand Activity authentication;
   `notify-send` delivers notifications through Omarchy's integrated
@@ -39,9 +39,14 @@ state; existing client accounts are picked up as-is.
 
 - Left click opens the details panel.
 - Middle click opens the local Nextcloud folder.
+- Folders open in your default file manager. Clicking a file also selects it in
+  Folio, Flea, Nautilus, Dolphin, Nemo and Caja; other file managers open the
+  folder that holds it.
 - Right click refreshes status.
 - The panel toggle starts or stops Nextcloud Desktop.
 - Activity notifications can be disabled in the widget settings.
+- The client keeps its own tray icon. To see only this widget, click the arrow
+  in the Omarchy tray and choose **Hide** next to Nextcloud.
 - **Recent changes** shows recently modified local files inside the widget.
   Files currently being synchronized spin an accent sync icon (queried from
   the client's local socket, refreshed every few seconds while the panel is
@@ -55,11 +60,12 @@ state; existing client accounts are picked up as-is.
   notification stays gone after the client reconnects. With the cursor on a
   notification, `x` dismisses it.
 - **Pause/Resume**: the small pause button beside the client toggle in the
-  panel header pauses or resumes synchronization via the client's
-  CloudProviders D-Bus action.
+  panel header pauses or resumes every sync folder via the client's
+  CloudProviders D-Bus action. It appears once the client has a sync folder;
+  until then the panel says what is missing.
 - **Sync conflicts** found in the local folder are listed in an alert section
   and announced with an urgent desktop notification when new ones appear;
-  opening one reveals the file in Nautilus.
+  opening one shows the file in your file manager.
 - **Safety notices** appear in the panel when the client is configured in a way
   that can fill the disk unattended: when new team folders and external
   storages are set to sync without confirmation (naming the big-folder size
@@ -131,22 +137,40 @@ the server once or wait — signing in successfully clears the server's counter.
 If every stored credential is rejected, the panel says so and points at
 re-adding the account and pruning obsolete keyring entries.
 
-The helper stores only an activity timestamp, a sync-error flag, and the
-identity of the working keyring entry under
-`~/.local/state/omarchy/thefreshoffice.nextcloud/`.
+The helper stores its state as private files under
+`~/.local/state/omarchy/io.github.thefreshoffice.nextcloud/`: the time of the
+last seen change, the paths of known sync conflicts, a sync-error flag, the
+top-level folder names with their mount type, dismissed notices, and the
+identity of the working keyring entry.
+
+## Upgrading from 1.5.1 or older
+
+Version 1.6.0 has a new plugin ID, because the marketplace retired the old one.
+Add the new version, then remove the old one and set any widget settings again:
+
+```sh
+omarchy plugin add https://github.com/thefreshoffice/omarchy-nextcloud.git --enable
+omarchy plugin remove thefreshoffice.nextcloud
+```
+
+State from the old version is read from
+`~/.local/state/omarchy/thefreshoffice.nextcloud/` until the new version has
+written its own.
 
 ## Validate
 
 ```sh
-omarchy plugin validate ~/.config/omarchy/plugins/thefreshoffice.nextcloud
-qmllint -I /usr/share/omarchy/shell ~/.config/omarchy/plugins/thefreshoffice.nextcloud/*.qml
+omarchy plugin validate ~/.config/omarchy/plugins/io.github.thefreshoffice.nextcloud
+qmllint -I /usr/share/omarchy/shell ~/.config/omarchy/plugins/io.github.thefreshoffice.nextcloud/*.qml
+python3 -m unittest discover tests
 ```
 
 ## Remove
 
 ```sh
-omarchy plugin remove thefreshoffice.nextcloud
+omarchy plugin remove io.github.thefreshoffice.nextcloud
 ```
 
-The optional notification timestamp can then be removed from
-`~/.local/state/omarchy/thefreshoffice.nextcloud/`.
+This leaves the state files in
+`~/.local/state/omarchy/io.github.thefreshoffice.nextcloud/`, which you can
+delete. The Nextcloud client, its settings and your files are not touched.
