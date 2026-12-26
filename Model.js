@@ -22,6 +22,13 @@ function parseStatus(raw) {
   }
 }
 
+// Shared shell components render with Qt's AutoText default, so strings from
+// outside lose anything that could be read as markup before they get there.
+function plain(value) {
+  return String(value || "").replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, " ")
+    .replace(/</g, "‹").replace(/>/g, "›").replace(/&/g, "＆").slice(0, 300)
+}
+
 function fileExtension(name) {
   var value = String(name || "").toLowerCase()
   var index = value.lastIndexOf(".")
@@ -72,4 +79,4 @@ function filePath(url) {
   return decodeURIComponent(String(url || "").replace(/^file:\/\//, ""))
 }
 
-if (typeof module !== "undefined") module.exports = { parseStatus: parseStatus, defaultStatus: defaultStatus, fileGlyph: fileGlyph, formatBytes: formatBytes, relativeTime: relativeTime, fileMeta: fileMeta, filePath: filePath }
+if (typeof module !== "undefined") module.exports = { parseStatus: parseStatus, defaultStatus: defaultStatus, fileGlyph: fileGlyph, formatBytes: formatBytes, relativeTime: relativeTime, fileMeta: fileMeta, plain: plain, filePath: filePath }

@@ -4,13 +4,14 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
 Panel {
   id: root
-  moduleName: "thefreshoffice.nextcloud"
-  ipcTarget: "thefreshoffice.nextcloud"
+  moduleName: "io.github.thefreshoffice.nextcloud"
+  ipcTarget: "io.github.thefreshoffice.nextcloud"
   manageIpc: false
 
   property var anchorItem: null
@@ -30,7 +31,7 @@ Panel {
   property int headerIndex: 1
   property int settingIndex: 0
   property string activityView: "recent"
-  readonly property bool pauseAvailable: cloud.running && cloud.authenticated
+  readonly property bool pauseAvailable: cloud.running && cloud.pausable
   // The focusable rows of the Advanced page, in the order they are drawn.
   readonly property var settingKeys: {
     var keys = []
@@ -49,8 +50,8 @@ Panel {
   readonly property bool headerHasCursor: cursorActive && focusSection === "header" && cloud.installed && headerIndex === 1
   readonly property bool pauseHasCursor: cursorActive && focusSection === "header" && pauseAvailable && headerIndex === 0
   readonly property bool installHasCursor: cursorActive && focusSection === "header" && cloud.statusKnown && !cloud.installed
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property color iconColor: cloud.active ? foreground : dim
@@ -70,10 +71,6 @@ Panel {
     var used = Model.formatBytes(cloud.quotaUsedBytes)
     if (quotaCapacityBytes <= 0) return used + " used · unlimited"
     return used + " of " + Model.formatBytes(quotaCapacityBytes) + " (" + Math.round(quotaFraction * 100) + "%)"
-  }
-
-  function plainStatus(value) {
-    return String(value || "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/</g, "‹").replace(/>/g, "›").replace(/&/g, "＆")
   }
 
   function open() {
@@ -222,8 +219,6 @@ Panel {
     cursorActive = true
     focusSection = "header"
     if (!pauseAvailable) headerIndex = 1
-    if (focusSection === "settings" && !advancedOpen) focusSection = "actions"
-    if (settingIndex >= settingKeys.length) settingIndex = Math.max(0, settingKeys.length - 1)
     panelFlick.contentY = 0
   }
 
@@ -545,7 +540,7 @@ Panel {
               id: hero
               width: parent.width
               title: "Nextcloud"
-              meta: cloud.active ? root.plainStatus(cloud.statusText) : "Client stopped"
+              meta: cloud.active ? Model.plain(cloud.statusText) : "Client stopped"
               foreground: cloud.syncError ? root.urgent : root.foreground
               fontFamily: root.fontFamily
               iconOpacity: cloud.active ? 1.0 : 0.5
@@ -571,6 +566,7 @@ Panel {
 
                   Text {
                     anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
                     text: "CLIENT"
                     color: root.dim
                     font.family: root.fontFamily
@@ -608,6 +604,7 @@ Panel {
 
             Text {
               width: parent.width
+              textFormat: Text.PlainText
               text: "Nextcloud Desktop is not installed."
               color: root.foreground
               font.family: root.fontFamily
@@ -628,6 +625,7 @@ Panel {
 
             Text {
               width: parent.width
+              textFormat: Text.PlainText
               text: "Installs the nextcloud-client package with the Omarchy package manager in a floating terminal, then starts the client."
               color: root.dim
               font.family: root.fontFamily
@@ -638,7 +636,27 @@ Panel {
 
           Notice {
             visible: cloud.authBlocked
-            message: root.plainStatus(cloud.authMessage)
+            message: Model.plain(cloud.authMessage)
+          }
+
+          Notice {
+            visible: cloud.statusKnown && cloud.running && !cloud.authenticated
+            tone: root.dim
+            iconText: "󰋼"
+            message: !cloud.accountConfigured
+              ? "No Nextcloud account is set up yet. Open the client to sign in."
+              : cloud.accountPath !== ""
+                ? "The sync folder is missing: " + cloud.accountPath
+                : "No sync folder is set up yet. Open the client to choose one."
+          }
+
+          Button {
+            visible: cloud.statusKnown && cloud.running && !cloud.authenticated
+            text: "Open Nextcloud"
+            bordered: true
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            onClicked: { cloud.openClient(); root.close() }
           }
 
           Notice {
@@ -693,6 +711,7 @@ Panel {
             spacing: Style.space(6)
 
             Text {
+              textFormat: Text.PlainText
               text: "SYNC CONFLICTS (" + cloud.conflicts.length + ")"
               color: root.urgent
               font.family: root.fontFamily
@@ -710,6 +729,7 @@ Panel {
             Text {
               visible: cloud.conflicts.length > root.visibleConflicts.length
               width: parent.width
+              textFormat: Text.PlainText
               text: "+" + (cloud.conflicts.length - root.visibleConflicts.length) + " more conflicts in the folder"
               color: root.urgent
               font.family: root.fontFamily
@@ -718,6 +738,7 @@ Panel {
 
             Text {
               width: parent.width
+              textFormat: Text.PlainText
               text: "Both versions were kept. Open a conflict to compare the copies and delete the one you don't want."
               color: root.dim
               font.family: root.fontFamily
@@ -749,7 +770,7 @@ Panel {
                 id: quotaTrack
                 anchors.fill: parent
                 radius: height / 2
-                color: Style.selectedFillFor(root.foreground, Color.accent)
+                color: Style.selectedFillFor(root.foreground, Commons.Color.accent)
               }
 
               Rectangle {
@@ -886,6 +907,7 @@ Panel {
 
                 Text {
                   anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
                   text: "Large folder limit"
                   color: root.foreground
                   opacity: 0.6
@@ -1090,6 +1112,7 @@ Panel {
       Text {
         id: settingLabel
         anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
         text: settingRow.label
         color: root.foreground
         opacity: 0.6
@@ -1134,6 +1157,7 @@ Panel {
 
     Text {
       anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
       text: notice.iconText
       color: notice.tone
       font.family: root.fontFamily
@@ -1189,6 +1213,7 @@ Panel {
       Text {
         id: actionIcon
         anchors.horizontalCenter: parent.horizontalCenter
+        textFormat: Text.PlainText
         text: iconText
         color: root.foreground
         font.family: root.fontFamily
@@ -1208,10 +1233,11 @@ Panel {
       Row {
         anchors.horizontalCenter: parent.horizontalCenter
         spacing: Style.space(3)
-        Text { anchors.verticalCenter: parent.verticalCenter; text: quickAction.label; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
+        Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; text: quickAction.label; color: root.dim; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
         Text {
           anchors.verticalCenter: parent.verticalCenter
           visible: quickAction.indicator !== ""
+          textFormat: Text.PlainText
           text: quickAction.indicator
           color: root.dim
           font.family: root.fontFamily
@@ -1238,8 +1264,9 @@ Panel {
       anchors.leftMargin: Style.space(10); anchors.rightMargin: Style.space(10); spacing: Style.space(8)
       Text {
         id: fileGlyph
+        textFormat: Text.PlainText
         text: fileRow.syncingNow ? "󰑐" : fileRow.syncFailed ? "󰀦" : Model.fileGlyph(fileRow.fileName)
-        color: fileRow.syncFailed ? root.urgent : fileRow.syncingNow ? Color.accent : root.foreground
+        color: fileRow.syncFailed ? root.urgent : fileRow.syncingNow ? Commons.Color.accent : root.foreground
         font.family: root.fontFamily
         font.pixelSize: Style.font.icon
         Layout.alignment: Qt.AlignVCenter
@@ -1291,6 +1318,7 @@ Panel {
       spacing: Style.space(8)
 
       Text {
+        textFormat: Text.PlainText
         text: "󰀦"
         color: root.urgent
         font.family: root.fontFamily
@@ -1372,6 +1400,7 @@ Panel {
       spacing: Style.space(8)
 
       Text {
+        textFormat: Text.PlainText
         text: "󰂚"
         color: root.foreground
         font.family: root.fontFamily
@@ -1397,7 +1426,7 @@ Panel {
 
         Text {
           Layout.fillWidth: true
-          text: notification ? Model.relativeTime(notification.ts) + (notification.app ? " · " + root.plainStatus(notification.app) : "") : ""
+          text: notification ? Model.relativeTime(notification.ts) + (notification.app ? " · " + Model.plain(notification.app) : "") : ""
           color: root.dim
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
@@ -1462,6 +1491,7 @@ Panel {
       spacing: Style.space(8)
 
       Text {
+        textFormat: Text.PlainText
         text: "󰋚"
         color: root.foreground
         font.family: root.fontFamily
@@ -1493,6 +1523,7 @@ Panel {
 
           Text {
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: activity ? Model.relativeTime(activity.ts) : ""
             color: root.dim
             font.family: root.fontFamily
@@ -1502,6 +1533,7 @@ Panel {
           Text {
             id: expandLabel
             visible: activityRow.expanded || activitySummary.truncated
+            textFormat: Text.PlainText
             text: activityRow.expanded ? "Show less" : "Show more"
             color: root.foreground
             font.family: root.fontFamily
@@ -1527,7 +1559,7 @@ Panel {
     property string value: ""
     width: parent.width
     spacing: Style.space(8)
-    Text { text: parent.label; color: root.foreground; opacity: 0.6; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall }
+    Text { textFormat: Text.PlainText; text: parent.label; color: root.foreground; opacity: 0.6; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall }
     Item { width: Math.max(0, parent.width - parent.children[0].implicitWidth - parent.children[2].implicitWidth - parent.spacing * 2); height: 1 }
     Text { text: parent.value; textFormat: Text.PlainText; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall; elide: Text.ElideMiddle; width: Math.min(implicitWidth, parent.width * 0.65) }
   }

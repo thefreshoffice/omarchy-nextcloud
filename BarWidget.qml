@@ -1,31 +1,27 @@
 import QtQuick
 import Quickshell
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
+import "Model.js" as Model
 
 BarWidget {
   id: root
-  moduleName: "thefreshoffice.nextcloud"
+  moduleName: "io.github.thefreshoffice.nextcloud"
 
   readonly property var service: panelLoader.item ? panelLoader.item.service : null
   readonly property bool active: service ? service.active : false
   readonly property bool syncing: service ? service.syncing : false
   readonly property bool syncError: service ? service.syncError : false
   readonly property color iconColor: syncError
-    ? (bar ? bar.urgent : Color.urgent)
+    ? (bar ? bar.urgent : Commons.Color.urgent)
     : active
-      ? (bar ? bar.barForeground : Color.foreground)
-      : Qt.darker(bar ? bar.barForeground : Color.foreground, 1.55)
+      ? (bar ? bar.barForeground : Commons.Color.foreground)
+      : Qt.darker(bar ? bar.barForeground : Commons.Color.foreground, 1.55)
   readonly property bool opened: panelLoader.item ? panelLoader.item.opened === true : false
   readonly property bool popoutSwitchClosing: panelLoader.item
     ? panelLoader.item.popoutSwitchClosing === true
     : false
-
-  // Tooltip text renders with Qt's AutoText default, so external strings
-  // must be neutralized the same way Panel.plainStatus does.
-  function plain(value) {
-    return String(value || "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/</g, "‹").replace(/>/g, "›").replace(/&/g, "＆")
-  }
 
   function injectPanel() {
     var target = panelLoader.item
@@ -64,7 +60,7 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    tooltipText: root.service ? root.plain(root.service.statusText) : "Checking Nextcloud…"
+    tooltipText: root.service ? Model.plain(root.service.statusText) : "Checking Nextcloud…"
     iconComponent: Component {
       Item {
         NextcloudIcon {
@@ -81,7 +77,7 @@ BarWidget {
           radius: width / 2
           anchors.right: parent.right
           anchors.bottom: parent.bottom
-          color: root.syncError ? (root.bar ? root.bar.urgent : Color.urgent) : Color.accent
+          color: root.syncError ? (root.bar ? root.bar.urgent : Commons.Color.urgent) : Commons.Color.accent
           visible: root.syncing || root.syncError
 
           SequentialAnimation on opacity {

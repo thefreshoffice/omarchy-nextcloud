@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "id": "thefreshoffice.nextcloud",
+  "id": "io.github.thefreshoffice.nextcloud",
   "name": "Nextcloud",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "author": "Michael de By",
   "license": "MIT",
   "description": "Nextcloud Desktop status, server activities and notifications, sync conflicts, storage and quota, team folder accounting, and client settings in the Omarchy bar.",
