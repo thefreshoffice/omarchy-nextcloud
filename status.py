@@ -1,14 +1,17 @@
-import configparser
 import base64
 import datetime
 import heapq
-import html
 import json
+import math
 import os
 import re
+import secrets
+import select
 import shlex
 import shutil
+import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -18,12 +21,197 @@ import urllib.request
 from pathlib import Path
 
 
+PLUGIN_ID = "io.github.thefreshoffice.nextcloud"
+# Marketplace IDs cannot be reused, so 1.6.0 moved to a new one. State written
+# under the old ID is still read, or the helper would forget which keyring
+# entry works and risk failed logins on the first run.
+LEGACY_PLUGIN_ID = "thefreshoffice.nextcloud"
+
+MAX_COMMAND_BYTES = 1024 * 1024
+MAX_STATE_BYTES = 256 * 1024
+MAX_CONFIG_BYTES = 1024 * 1024
+
+
 def command_output(command, timeout=4):
+  """Run a command and return (exit code, stdout), bounded in time and size."""
+  # System tools only: one of these commands prints the account credential.
+  environment = dict(os.environ, PATH="/usr/bin:/bin")
   try:
-    completed = subprocess.run(command, check=False, capture_output=True, text=True, timeout=timeout)
-  except (OSError, subprocess.TimeoutExpired):
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, start_new_session=True, env=environment)
+  except OSError:
     return 1, ""
-  return completed.returncode, (completed.stdout + completed.stderr).strip()
+  deadline = time.monotonic() + timeout
+  output = b""
+  complete = False
+  with process.stdout as stream:
+    while len(output) <= MAX_COMMAND_BYTES:
+      remaining = deadline - time.monotonic()
+      if remaining <= 0 or not select.select([stream], [], [], remaining)[0]:
+        break
+      chunk = os.read(stream.fileno(), 65536)
+      if not chunk:
+        complete = True
+        break
+      output += chunk
+  try:
+    if not complete:
+      raise subprocess.TimeoutExpired(command, timeout)
+    code = process.wait(timeout=max(0.1, deadline - time.monotonic()))
+  except subprocess.TimeoutExpired:
+    try:
+      os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+      pass
+    process.wait()
+    return 1, ""
+  return code, output.decode("utf-8", "replace").strip()
+
+
+def plain(value, limit=300):
+  """One line of text without markup or control characters."""
+  text = re.sub(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", " ", str(value or ""))
+  return text.translate({ord("<"): "\u2039", ord(">"): "\u203a", ord("&"): "\uff06"})[:limit]
+
+
+def read_bounded(path, limit, dir_fd=None):
+  """Read a regular file owned by this user through a single descriptor."""
+  descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+  with os.fdopen(descriptor, "rb") as stream:
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+      raise PermissionError("not a regular file owned by this user")
+    data = stream.read(limit + 1)
+  if len(data) > limit:
+    raise OSError("file is too large")
+  return data
+
+
+def write_atomic(name, data, dir_fd, mode=0o600):
+  """Replace a file in an open directory without following or truncating anything."""
+  temporary = f".{name}.{secrets.token_hex(8)}.tmp"
+  descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dir_fd)
+  try:
+    with os.fdopen(descriptor, "wb") as stream:
+      os.fchmod(descriptor, mode)
+      stream.write(data)
+      stream.flush()
+      os.fsync(descriptor)
+    os.rename(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    os.fsync(dir_fd)
+  except BaseException:
+    try:
+      os.unlink(temporary, dir_fd=dir_fd)
+    except OSError:
+      pass
+    raise
+
+
+def open_state_dir(plugin_id, create):
+  """Open ~/.local/state/omarchy/<plugin_id>, refusing symlinks below the home."""
+  flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+  descriptor = os.open(Path.home(), flags)
+  for name in (".local", "state", "omarchy", plugin_id):
+    try:
+      if create:
+        try:
+          os.mkdir(name, 0o700, dir_fd=descriptor)
+        except FileExistsError:
+          pass
+      child = os.open(name, flags | os.O_NOFOLLOW, dir_fd=descriptor)
+    finally:
+      os.close(descriptor)
+    descriptor = child
+  try:
+    if os.fstat(descriptor).st_uid != os.geteuid():
+      raise PermissionError("state directory belongs to someone else")
+    if create:
+      os.fchmod(descriptor, 0o700)
+  except BaseException:
+    os.close(descriptor)
+    raise
+  return descriptor
+
+
+def read_state(name):
+  """Parsed JSON from the state directory, or None."""
+  for plugin_id in (PLUGIN_ID, LEGACY_PLUGIN_ID):
+    try:
+      directory = open_state_dir(plugin_id, create=False)
+      try:
+        return json.loads(read_bounded(name, MAX_STATE_BYTES, dir_fd=directory))
+      finally:
+        os.close(directory)
+    except FileNotFoundError:
+      continue
+    except (OSError, ValueError, RecursionError):
+      return None
+  return None
+
+
+def write_state(name, value):
+  try:
+    directory = open_state_dir(PLUGIN_ID, create=True)
+    try:
+      write_atomic(name, (json.dumps(value) + "\n").encode("utf-8"), directory)
+    finally:
+      os.close(directory)
+    return True
+  except OSError:
+    return False
+
+
+CONFIG_PATH = Path.home() / ".config" / "Nextcloud" / "nextcloud.cfg"
+
+
+def read_config_text():
+  # The file itself may be a symlink into someone's dotfiles, so resolve it
+  # once and refuse links from there on.
+  return read_bounded(os.path.realpath(CONFIG_PATH), MAX_CONFIG_BYTES).decode("utf-8")
+
+
+def write_config_text(text):
+  target = Path(os.path.realpath(CONFIG_PATH))
+  directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+  try:
+    mode = stat.S_IMODE(os.stat(target.name, dir_fd=directory, follow_symlinks=False).st_mode)
+    write_atomic(target.name, text.encode("utf-8"), directory, mode & 0o666)
+  finally:
+    os.close(directory)
+
+
+def config_value(raw):
+  """Undo QSettings quoting: names with a comma or semicolon are stored quoted."""
+  text = raw.strip()
+  if len(text) >= 2 and text[0] == text[-1] == '"':
+    text = text[1:-1]
+  if "\\" not in text:
+    return text
+  simple = {"n": "\n", "t": "\t", "r": "\r"}
+
+  def unescape(match):
+    token = match.group(1)
+    return chr(int(token[1:], 16)) if len(token) > 1 else simple.get(token, token)
+
+  return re.sub(r"\\(x[0-9a-fA-F]{1,4}|.)", unescape, text)
+
+
+def read_config():
+  """The client configuration as {section: {key: value}}, keys in original case."""
+  try:
+    text = read_config_text()
+  except (OSError, UnicodeDecodeError):
+    return {}
+  sections = {}
+  current = None
+  for line in text.splitlines():
+    stripped = line.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+      current = sections.setdefault(stripped[1:-1], {})
+    elif current is not None and "=" in stripped and not stripped.startswith((";", "#")):
+      key, value = stripped.split("=", 1)
+      current[key.strip()] = config_value(value)
+  return sections
 
 
 def find_menu_item(service, menu_path, label):
@@ -52,13 +240,14 @@ def find_menu_item(service, menu_path, label):
 def open_settings():
   # The CloudProviders account exposes an "opensettings" gtk action, which
   # avoids matching localized dbusmenu labels. Fall back to the tray menu.
-  action_code, _ = command_output([
-    "busctl", "--user", "--auto-start=no", "call",
-    CLOUD_PROVIDER_SERVICE, CLOUD_PROVIDER_ACCOUNT,
-    "org.gtk.Actions", "Activate", "sava{sv}", "opensettings", "0", "0",
-  ])
-  if action_code == 0:
-    return True
+  for folder in cloud_folders()[:1]:
+    action_code, _ = command_output([
+      "busctl", "--user", "--auto-start=no", "call",
+      CLOUD_PROVIDER_SERVICE, folder["object"],
+      "org.gtk.Actions", "Activate", "sava{sv}", "opensettings", "0", "0",
+    ])
+    if action_code == 0:
+      return True
   code, output = command_output([
     "busctl", "--user", "get-property", "org.kde.StatusNotifierWatcher",
     "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher", "RegisteredStatusNotifierItems",
@@ -111,18 +300,12 @@ CLIENT_SETTINGS = {
 
 
 def read_client_settings():
-  path = Path.home() / ".config" / "Nextcloud" / "nextcloud.cfg"
-  parser = configparser.RawConfigParser(strict=False)
-  try:
-    parser.read(path, encoding="utf-8")
-  except (OSError, configparser.Error):
-    return {}
-  general = parser["General"] if parser.has_section("General") else {}
+  general = read_config().get("General", {})
   values = {}
   for key, kind in CLIENT_SETTINGS.items():
-    raw = str(general.get(key, "")).strip()
+    raw = general.get(key, "").strip()
     if kind == "bool":
-      values[key] = raw.lower() in ("true", "1", "yes") if raw else key in ("confirmExternalStorage", "useNewBigFolderSizeLimit", "promptDeleteAllFiles", "optionalServerNotifications")
+      values[key] = raw.lower() in ("true", "1", "yes") if raw else key != "moveToTrash"
     else:
       try:
         values[key] = int(raw) if raw else 500
@@ -152,10 +335,9 @@ def set_client_setting(key, value):
     if not 0 <= number <= 1000000:
       return False, "Value out of range"
     text = str(number)
-  path = Path.home() / ".config" / "Nextcloud" / "nextcloud.cfg"
   try:
-    lines = path.read_text(encoding="utf-8").splitlines()
-  except OSError:
+    lines = read_config_text().splitlines()
+  except (OSError, UnicodeDecodeError):
     return False, "Could not read the Nextcloud configuration"
   section = ""
   replaced = False
@@ -180,7 +362,7 @@ def set_client_setting(key, value):
     else:
       return False, "Could not find the General section"
   try:
-    path.write_text("\n".join(output) + "\n", encoding="utf-8")
+    write_config_text("\n".join(output) + "\n")
   except OSError:
     return False, "Could not update the Nextcloud configuration"
   return True, ""
@@ -210,74 +392,105 @@ def set_virtual_files(enabled):
   """
   if enabled and not xattr_vfs_available():
     return False, "This Nextcloud Desktop build has no on-demand file support"
-  config = Path.home() / ".config" / "Nextcloud" / "nextcloud.cfg"
-  try:
-    original = config.read_text(encoding="utf-8")
-  except OSError:
-    return False, "Could not read the Nextcloud configuration"
+  if not read_account().get("vfsKey"):
+    return False, "Could not find the sync folder in the Nextcloud configuration"
   was_running = client_running()
   if was_running:
-    command_output(["nextcloud", "--quit"], timeout=15)
+    command_output([shutil.which("nextcloud") or "nextcloud", "--quit"], timeout=15)
     for _ in range(30):
       if not client_running():
         break
       time.sleep(0.5)
     else:
       return False, "Nextcloud Desktop did not stop"
+  # Read only now: the client writes its own changes while it quits.
+  vfs_key = read_account().get("vfsKey", "")
+  try:
+    original = read_config_text()
+  except (OSError, UnicodeDecodeError):
+    original = ""
   mode = "xattr" if enabled else "off"
   lines = []
   seen_vfs = False
   for line in original.splitlines():
-    if line.startswith("0\\Folders\\1\\virtualFilesMode="):
-      lines.append("0\\Folders\\1\\virtualFilesMode=" + mode)
+    if vfs_key and line.split("=", 1)[0].strip() == vfs_key:
+      lines.append(vfs_key + "=" + mode)
       seen_vfs = True
     elif line.startswith("isVfsEnabled="):
       lines.append("isVfsEnabled=" + ("true" if enabled else "false"))
     else:
       lines.append(line)
+  error = ""
   if not seen_vfs:
-    return False, "Could not find the sync folder in the Nextcloud configuration"
-  try:
-    config.write_text("\n".join(lines) + "\n", encoding="utf-8")
-  except OSError:
-    return False, "Could not update the Nextcloud configuration"
+    error = "Could not find the sync folder in the Nextcloud configuration"
+  else:
+    try:
+      write_config_text("\n".join(lines) + "\n")
+    except OSError:
+      error = "Could not update the Nextcloud configuration"
+  # Bring the client back even when the switch failed; it was running before.
   if was_running:
     launch_detached(["uwsm-app", "--", "nextcloud", "--background"])
-  return True, ""
+  return error == "", error
 
 
 def client_running():
-  code, output = command_output(["pgrep", "-x", "nextcloud"])
+  code, output = command_output(["pgrep", "-u", str(os.getuid()), "-x", "nextcloud"])
   return code == 0 and bool(output)
 
 
+FOLDER_KEY = re.compile(r"(\d+)\\(Folders|FoldersWithPlaceholders|Multifolders)\\([^\\]+)\\localPath")
+
+
 def read_account():
-  path = Path.home() / ".config" / "Nextcloud" / "nextcloud.cfg"
-  parser = configparser.RawConfigParser(strict=False)
-  try:
-    parser.read(path, encoding="utf-8")
-  except (OSError, configparser.Error):
+  """The configured account and its main sync folder.
+
+  Account numbers are not reused, so an account that was removed and added
+  again is not number 0. The client also files folders under different groups:
+  "Multifolders" with several folders, "FoldersWithPlaceholders" once virtual
+  files have been used.
+  """
+  config = read_config()
+  section = config.get("Accounts", {})
+  general = config.get("General", {})
+  account_ids = sorted(int(match.group(1)) for match in (re.fullmatch(r"(\d{1,9})\\url", key) for key in section)
+                       if match and section[match.group(0)])
+  if not account_ids:
     return {}
-  if not parser.has_section("Accounts"):
-    return {}
-  section = parser["Accounts"]
-  general = parser["General"] if parser.has_section("General") else {}
+
+  def folders_of(account_id):
+    found = []
+    for key, path in section.items():
+      match = FOLDER_KEY.fullmatch(key)
+      if match and int(match.group(1)) == account_id and path:
+        prefix = key[:-len("localPath")]
+        found.append({"prefix": prefix, "path": path.rstrip("/") or "/", "target": section.get(prefix + "targetPath", "/")})
+    # The folder that syncs the whole account first, then in stable order.
+    found.sort(key=lambda folder: (not os.path.isdir(folder["path"]), folder["target"] != "/", folder["prefix"]))
+    return found
+
+  candidates = [(account_id, folders_of(account_id)) for account_id in account_ids]
+  account_id, folders = next((item for item in candidates if item[1] and os.path.isdir(item[1][0]["path"])), candidates[0])
+  account = str(account_id) + "\\"
+  folder = folders[0] if folders else {"prefix": "", "path": ""}
+  vfs_key = folder["prefix"] + "virtualFilesMode"
 
   def general_bool(name, fallback):
-    value = str(general.get(name, "")).strip().lower()
+    value = general.get(name, "").strip().lower()
     return fallback if value == "" else value in ("true", "1", "yes")
 
   try:
-    big_folder_limit = int(str(general.get("newBigFolderSizeLimit", "500")).strip() or 500)
+    big_folder_limit = int(general.get("newBigFolderSizeLimit", "").strip() or 500)
   except ValueError:
     big_folder_limit = 500
   return {
-    "accountPath": section.get("0\\Folders\\1\\localPath", "").rstrip("/"),
-    "serverUrl": section.get("0\\url", ""),
-    "displayName": section.get("0\\displayName", ""),
-    "paused": section.getboolean("0\\Folders\\1\\paused", fallback=False),
-    "credentialUser": section.get("0\\webflow_user", "") or section.get("0\\dav_user", ""),
-    "vfsMode": section.get("0\\Folders\\1\\virtualFilesMode", "off").strip().lower(),
+    "accountPath": folder["path"],
+    "serverUrl": section.get(account + "url", ""),
+    "displayName": section.get(account + "displayName", ""),
+    "paused": bool(folders) and all(section.get(item["prefix"] + "paused", "").lower() == "true" for item in folders),
+    "credentialUser": section.get(account + "webflow_user", "") or section.get(account + "dav_user", ""),
+    "vfsMode": section.get(vfs_key, "off").strip().lower(),
+    "vfsKey": vfs_key if vfs_key in section else "",
     # confirmExternalStorage=false means new team folders and external mounts
     # start downloading without asking.
     "autoSyncNewMounts": not general_bool("confirmExternalStorage", True),
@@ -285,8 +498,12 @@ def read_account():
   }
 
 
-STATE_DIR = Path.home() / ".local" / "state" / "omarchy" / "thefreshoffice.nextcloud"
-AUTH_STATE_PATH = STATE_DIR / "auth.json"
+def folder_ready(account):
+  """True when an account is configured and its sync folder is on disk."""
+  path = account.get("accountPath", "")
+  return bool(account.get("serverUrl")) and bool(path) and os.path.isdir(path)
+
+
 # A server that answers 429 is rate limiting this device. Back off for a
 # while instead of retrying, or the widget keeps feeding the same counter.
 RATE_LIMIT_COOLDOWN_SEC = 600
@@ -300,19 +517,12 @@ MAX_AUTH_ATTEMPTS = 2
 
 
 def read_auth_state():
-  try:
-    state = json.loads(AUTH_STATE_PATH.read_text(encoding="utf-8"))
-    return state if isinstance(state, dict) else {}
-  except (OSError, ValueError, TypeError, json.JSONDecodeError):
-    return {}
+  state = read_state("auth.json")
+  return state if isinstance(state, dict) else {}
 
 
 def write_auth_state(state):
-  try:
-    STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    AUTH_STATE_PATH.write_text(json.dumps(state) + "\n", encoding="utf-8")
-  except OSError:
-    pass
+  write_state("auth.json", state)
 
 
 def remember_credential(key):
@@ -411,7 +621,8 @@ def safe_activity_link(value, server_url):
     return ""
   if link.scheme != server.scheme or link.hostname != server.hostname or link_port != server_port:
     return ""
-  return link.geturl()
+  result = link.geturl()
+  return result if len(result) <= 2048 else ""
 
 
 class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -449,7 +660,8 @@ def ocs_json(account, endpoint, passwords, label, method="GET"):
           return {}, ""
         if response.headers.get_content_type() != "application/json":
           return None, f"Nextcloud returned an unexpected {label} response"
-        return json.loads(raw_payload), ""
+        payload = json.loads(raw_payload)
+        return (payload, "") if isinstance(payload, dict) else (None, f"Nextcloud returned an unexpected {label} response")
     except urllib.error.HTTPError as error:
       if error.code == 429:
         # Stop immediately; further attempts only deepen the block.
@@ -458,9 +670,26 @@ def ocs_json(account, endpoint, passwords, label, method="GET"):
       if error.code in (401, 403):
         continue
       return None, f"Nextcloud {label} request failed ({error.code})"
-    except (OSError, ValueError, urllib.error.URLError):
+    except (OSError, ValueError, RecursionError):
       return None, f"Could not reach the Nextcloud {label} service"
   return None, REJECTED_MESSAGE
+
+
+def ocs_data(payload):
+  body = payload.get("ocs")
+  return body.get("data") if isinstance(body, dict) else None
+
+
+def row_id(value):
+  try:
+    return int(value or 0)
+  except (TypeError, ValueError):
+    return 0
+
+
+def text(value, limit=2000):
+  """A server string for display: capped, and only ever a string."""
+  return value[:limit] if isinstance(value, str) else ""
 
 
 def fetch_server_activity(account, limit, passwords):
@@ -473,20 +702,18 @@ def fetch_server_activity(account, limit, passwords):
   payload, error = ocs_json(account, endpoint, passwords, "activity")
   if error:
     return [], error
-  rows = payload.get("ocs", {}).get("data", [])
+  rows = ocs_data(payload)
   if not isinstance(rows, list):
     return [], "Nextcloud returned an unexpected activity response"
   activities = []
-  for row in rows:
+  for row in rows[:limit]:
     if not isinstance(row, dict):
       continue
     activities.append({
-      "id": int(row.get("activity_id", 0) or 0),
-      "kind": str(row.get("app", "") or row.get("type", "") or "activity"),
-      "title": str(row.get("subject", "") or "Nextcloud activity"),
-      "detail": str(row.get("message", "") or ""),
+      "id": row_id(row.get("activity_id")),
+      "title": text(row.get("subject")) or "Nextcloud activity",
+      "detail": text(row.get("message")),
       "link": safe_activity_link(row.get("link", ""), server_url),
-      "icon": str(row.get("icon", "") or ""),
       "ts": activity_timestamp(row.get("datetime", "")),
     })
   return activities, ""
@@ -500,7 +727,7 @@ def fetch_server_notifications(account, limit, passwords):
   payload, error = ocs_json(account, endpoint, passwords, "notification")
   if error:
     return [], error
-  rows = payload.get("ocs", {}).get("data", [])
+  rows = ocs_data(payload)
   if not isinstance(rows, list):
     return [], "Nextcloud returned an unexpected notification response"
   notifications = []
@@ -508,10 +735,10 @@ def fetch_server_notifications(account, limit, passwords):
     if not isinstance(row, dict):
       continue
     notifications.append({
-      "id": int(row.get("notification_id", 0) or 0),
-      "app": str(row.get("app", "") or ""),
-      "title": str(row.get("subject", "") or "Nextcloud notification"),
-      "detail": str(row.get("message", "") or ""),
+      "id": row_id(row.get("notification_id")),
+      "app": text(row.get("app"), 60),
+      "title": text(row.get("subject")) or "Nextcloud notification",
+      "detail": text(row.get("message")),
       "link": safe_activity_link(row.get("link", ""), server_url),
       "ts": activity_timestamp(row.get("datetime", "")),
     })
@@ -529,48 +756,21 @@ def dismiss_server_notification(account, notification_id, passwords):
   return error
 
 
-NOTICES_PATH = STATE_DIR / "notices.json"
-
-
 def read_dismissed_notices():
-  try:
-    keys = json.loads(NOTICES_PATH.read_text(encoding="utf-8"))
-    return sorted({str(k) for k in keys}) if isinstance(keys, list) else []
-  except (OSError, ValueError, TypeError, json.JSONDecodeError):
-    return []
+  keys = read_state("notices.json")
+  return sorted({str(key) for key in keys}) if isinstance(keys, list) else []
 
 
 def dismiss_notice(key):
   key = str(key).strip()
   if not re.fullmatch(r"[a-z0-9-]{1,40}", key):
     return False
-  keys = set(read_dismissed_notices())
-  keys.add(key)
-  try:
-    STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    NOTICES_PATH.write_text(json.dumps(sorted(keys)) + "\n", encoding="utf-8")
-  except OSError:
-    return False
-  return True
-
-
-MOUNTS_PATH = STATE_DIR / "mounts.json"
+  return write_state("notices.json", sorted({*read_dismissed_notices(), key}))
 
 
 def read_cached_mounts():
-  try:
-    mounts = json.loads(MOUNTS_PATH.read_text(encoding="utf-8"))
-    return {str(k): str(v) for k, v in mounts.items()} if isinstance(mounts, dict) else {}
-  except (OSError, ValueError, TypeError, AttributeError, json.JSONDecodeError):
-    return {}
-
-
-def write_cached_mounts(mounts):
-  try:
-    STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    MOUNTS_PATH.write_text(json.dumps(mounts) + "\n", encoding="utf-8")
-  except OSError:
-    pass
+  mounts = read_state("mounts.json")
+  return {str(name): str(kind) for name, kind in mounts.items()} if isinstance(mounts, dict) else {}
 
 
 def fetch_mount_types(account, passwords):
@@ -634,7 +834,7 @@ def fetch_mount_types(account, passwords):
     kind = re.search(r"<nc:mount-type>([^<]*)</nc:mount-type>", block)
     mounts[name] = kind.group(1).strip() if kind else ""
   if mounts:
-    write_cached_mounts(mounts)
+    write_state("mounts.json", mounts)
   return mounts
 
 
@@ -645,15 +845,17 @@ def fetch_server_quota(account, passwords):
   payload, error = ocs_json(account, server_url + "/ocs/v2.php/cloud/user?format=json", passwords, "quota")
   if error or not isinstance(payload, dict):
     return None
-  quota = payload.get("ocs", {}).get("data", {}).get("quota", {})
+  data = ocs_data(payload)
+  quota = data.get("quota") if isinstance(data, dict) else None
   if not isinstance(quota, dict):
     return None
 
   def number(value):
     try:
-      return float(value)
+      result = float(value)
     except (TypeError, ValueError):
       return 0.0
+    return result if math.isfinite(result) else 0.0
 
   return {
     "usedBytes": max(0.0, number(quota.get("used"))),
@@ -664,90 +866,122 @@ def fetch_server_quota(account, passwords):
 
 
 CLOUD_PROVIDER_SERVICE = "com.nextcloudgmbh.Nextcloud"
-CLOUD_PROVIDER_ACCOUNT = "/com/nextcloudgmbh/Nextcloud/Folder/0"
+CLOUD_PROVIDER_ROOT = "/com/nextcloudgmbh/Nextcloud"
+CLOUD_STATUS_SYNCING = 2
+CLOUD_STATUS_ERROR = 3
 
 
-def pause_action_state():
-  code, output = command_output([
-    "busctl", "--user", "--auto-start=no", "call",
-    CLOUD_PROVIDER_SERVICE, CLOUD_PROVIDER_ACCOUNT,
-    "org.gtk.Actions", "Describe", "s", "pause",
-  ])
-  if code != 0:
-    return None
-  try:
-    tokens = shlex.split(output)
-  except ValueError:
-    return None
-  if len(tokens) >= 2 and tokens[-2] == "b":
-    return tokens[-1] == "true"
-  return None
+def cloud_folders():
+  """The sync folders the client exposes over D-Bus: [{object, status, details}].
 
-
-def set_sync_paused(paused):
-  code, _ = command_output([
-    "busctl", "--user", "--auto-start=no", "call",
-    CLOUD_PROVIDER_SERVICE, CLOUD_PROVIDER_ACCOUNT,
-    "org.gtk.Actions", "SetState", "sva{sv}",
-    "pause", "b", "true" if paused else "false", "0",
-  ])
-  return code == 0
-
-
-def dbus_status():
-  """Return (statusDetails, status) from the CloudProviders account.
-
-  status follows the CloudProviders enum: 0 invalid, 1 idle, 2 syncing,
-  3 error; None when unavailable.
+  The client numbers these itself and offers one per folder, so they are
+  looked up instead of assumed. status follows the CloudProviders enum:
+  0 invalid, 1 idle, 2 syncing, 3 error.
   """
-  if not shutil.which("busctl"):
-    return "", None
   # --auto-start=no is load-bearing: com.nextcloudgmbh.Nextcloud is a
   # D-Bus activatable name, so a plain call would relaunch a client that
   # is quitting or stopped.
   code, output = command_output([
-    "busctl", "--user", "--auto-start=no", "call",
-    "com.nextcloudgmbh.Nextcloud", "/com/nextcloudgmbh/Nextcloud",
+    "busctl", "--user", "--json=short", "--auto-start=no", "call",
+    CLOUD_PROVIDER_SERVICE, CLOUD_PROVIDER_ROOT,
     "org.freedesktop.DBus.ObjectManager", "GetManagedObjects",
   ])
   if code != 0:
-    return "", None
+    return []
+  folders = []
   try:
-    tokens = shlex.split(output)
-  except ValueError:
-    return "", None
-  details = ""
-  status = None
-  for index, token in enumerate(tokens):
-    if token == "StatusDetails" and details == "" and index + 2 < len(tokens) and tokens[index + 1] == "s":
-      details = tokens[index + 2]
-    elif token == "Status" and status is None and index + 2 < len(tokens) and tokens[index + 1] == "i":
-      try:
-        status = int(tokens[index + 2])
-      except ValueError:
-        pass
-  return details, status
+    for path, interfaces in sorted(json.loads(output)["data"][0].items()):
+      properties = interfaces.get("org.freedesktop.CloudProviders.Account")
+      if properties is None or not re.fullmatch(re.escape(CLOUD_PROVIDER_ROOT) + r"/Folder/\w+", path):
+        continue
+      folders.append({
+        "object": path,
+        "status": int(properties.get("Status", {}).get("data", 0)),
+        "details": plain(properties.get("StatusDetails", {}).get("data", "")),
+      })
+  except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+    return []
+  return folders
+
+
+def folder_paused(folder):
+  """The state of a folder's pause action, or None when it has none."""
+  code, output = command_output([
+    "busctl", "--user", "--auto-start=no", "call",
+    CLOUD_PROVIDER_SERVICE, folder["object"],
+    "org.gtk.Actions", "Describe", "s", "pause",
+  ])
+  tokens = output.split()
+  if code != 0 or len(tokens) < 2 or tokens[-2] != "b":
+    return None
+  return tokens[-1] == "true"
+
+
+def set_sync_paused(paused):
+  """Pause or resume every sync folder. False when any of them refused."""
+  results = [command_output([
+    "busctl", "--user", "--auto-start=no", "call",
+    CLOUD_PROVIDER_SERVICE, folder["object"],
+    "org.gtk.Actions", "SetState", "sva{sv}",
+    "pause", "b", "true" if paused else "false", "0",
+  ])[0] for folder in cloud_folders()]
+  return bool(results) and not any(results)
+
+
+# File managers that can open a folder with one file selected, by desktop entry.
+# org.freedesktop.FileManager1 is not enough on its own: with several file
+# managers installed, D-Bus may start another one than the user's default.
+SELECT_COMMANDS = {
+  "caja.desktop": ["caja", "--select"],
+  "com.thisisgm.flea.desktop": ["flea", "--gui", "--select"],
+  "nemo.desktop": ["nemo"],
+  "org.gnome.Nautilus.desktop": ["nautilus", "--select"],
+  "org.kde.dolphin.desktop": ["dolphin", "--select"],
+}
+# These select files through the D-Bus service only.
+SELECT_SERVICES = ("folio.desktop",)
+
+
+def reveal_file(path):
+  """Show a synced file in the default file manager, selected where supported."""
+  base = read_account().get("accountPath", "")
+  target = os.path.normpath(str(path))
+  if not base or not target.startswith(base.rstrip("/") + "/"):
+    return False
+  if os.path.lexists(target):
+    _, manager = command_output(["xdg-mime", "query", "default", "inode/directory"])
+    select_command = SELECT_COMMANDS.get(manager)
+    if select_command and shutil.which(select_command[0]):
+      return launch_detached(["uwsm-app", "--", *select_command, target])
+    if manager in SELECT_SERVICES:
+      code, _ = command_output([
+        "busctl", "--user", "call", "org.freedesktop.FileManager1", "/org/freedesktop/FileManager1",
+        "org.freedesktop.FileManager1", "ShowItems", "ass", "1", Path(target).as_uri(), "",
+      ], timeout=10)
+      if code == 0:
+        return True
+  # Any other file manager, or the file has moved since the last scan.
+  folder = os.path.dirname(target)
+  while not os.path.isdir(folder) and folder != base:
+    folder = os.path.dirname(folder)
+  return launch_detached(["uwsm-app", "--", "xdg-open", folder])
+
+
+def notify(title, body, urgency):
+  command_output([
+    "notify-send", "--app-name=Nextcloud", "--icon=Nextcloud", "--urgency=" + urgency, "--",
+    title, plain(body),
+  ], timeout=2)
 
 
 def notify_sync_error(error, details):
-  state_path = Path.home() / ".local" / "state" / "omarchy" / "thefreshoffice.nextcloud" / "sync-error.json"
-  previous = False
-  try:
-    previous = json.loads(state_path.read_text(encoding="utf-8")).get("error") is True
-  except (OSError, ValueError, TypeError, json.JSONDecodeError):
-    pass
+  state = read_state("sync-error.json")
+  previous = isinstance(state, dict) and state.get("error") is True
   if error == previous:
     return
-  try:
-    state_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    state_path.write_text(json.dumps({"error": error, "changedTs": int(time.time())}) + "\n", encoding="utf-8")
-  except OSError:
-    pass
-  if error and shutil.which("notify-send"):
-    command_output([
-      "notify-send", "--app-name=Nextcloud", "--icon=Nextcloud", "--urgency=critical",
-      "Nextcloud sync error", html.escape(str(details or "Synchronization is failing")),
-    ], timeout=2)
+  write_state("sync-error.json", {"error": error, "changedTs": int(time.time())})
+  if error:
+    notify("Nextcloud sync error", details or "Synchronization is failing", "critical")
 
 
 def socket_file_statuses(paths):
@@ -844,51 +1078,31 @@ def scan_files(root_path, limit, mounts=None):
 
 
 def notify_new_activity(files, conflicts):
-  state_path = Path.home() / ".local" / "state" / "omarchy" / "thefreshoffice.nextcloud" / "activity.json"
-  newest = max((int(row.get("modifiedTs", 0)) for row in files), default=0)
+  newest = max((row["modifiedTs"] for row in files), default=0)
+  state = read_state("activity.json")
   previous = 0
   known_conflicts = None
-  try:
-    state = json.loads(state_path.read_text(encoding="utf-8"))
-    previous = int(state.get("lastModifiedTs", 0))
-    raw_known = state.get("knownConflicts", [])
-    known_conflicts = [str(path) for path in raw_known] if isinstance(raw_known, list) else []
-  except (OSError, ValueError, TypeError, json.JSONDecodeError):
-    pass
-  conflict_paths = [str(row.get("path", "")) for row in conflicts]
-  try:
-    state_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    state_path.write_text(json.dumps({"lastModifiedTs": newest, "checkedTs": int(time.time()), "knownConflicts": conflict_paths}) + "\n", encoding="utf-8")
-  except OSError:
-    pass
-  if not shutil.which("notify-send"):
-    return
+  if isinstance(state, dict):
+    previous = row_id(state.get("lastModifiedTs"))
+    known = state.get("knownConflicts")
+    known_conflicts = known if isinstance(known, list) else []
+  write_state("activity.json", {
+    "lastModifiedTs": newest, "checkedTs": int(time.time()),
+    "knownConflicts": [row["path"] for row in conflicts],
+  })
   # Only alert about conflicts that appeared since a previously recorded scan;
   # the first scan just records the baseline.
   if known_conflicts is not None:
-    fresh = [row for row in conflicts if str(row.get("path", "")) not in known_conflicts]
+    fresh = [row for row in conflicts if row["path"] not in known_conflicts]
     if fresh:
-      if len(fresh) == 1:
-        conflict_body = str(fresh[0].get("name", "A file has a sync conflict"))
-      else:
-        conflict_body = f"{len(fresh)} files have sync conflicts"
-      command_output([
-        "notify-send", "--app-name=Nextcloud", "--icon=Nextcloud", "--urgency=critical",
-        "Nextcloud sync conflict", html.escape(conflict_body),
-      ], timeout=2)
+      notify("Nextcloud sync conflict",
+             fresh[0]["name"] if len(fresh) == 1 else f"{len(fresh)} files have sync conflicts", "critical")
   if previous <= 0 or newest <= previous:
     return
-  changed = [row for row in files if int(row.get("modifiedTs", 0)) > previous]
-  if not changed:
-    return
-  if len(changed) == 1:
-    body = str(changed[0].get("name", "A file changed"))
-  else:
-    body = f"{len(changed)} files changed; latest: {changed[0].get('name', 'file')}"
-  command_output([
-    "notify-send", "--app-name=Nextcloud", "--icon=Nextcloud", "--urgency=normal",
-    "Nextcloud activity", html.escape(body),
-  ], timeout=2)
+  changed = [row for row in files if row["modifiedTs"] > previous]
+  if changed:
+    notify("Nextcloud activity",
+           changed[0]["name"] if len(changed) == 1 else f"{len(changed)} files changed; latest: {changed[0]['name']}", "normal")
 
 
 def main():
@@ -901,6 +1115,11 @@ def main():
     if set_sync_paused(sys.argv[1] == "--pause"):
       return
     print("Could not change the Nextcloud sync state", file=sys.stderr)
+    raise SystemExit(1)
+  if len(sys.argv) > 2 and sys.argv[1] == "--reveal":
+    if reveal_file(sys.argv[2]):
+      return
+    print("Could not show the file", file=sys.stderr)
     raise SystemExit(1)
   if len(sys.argv) > 3 and sys.argv[1] == "--set":
     ok, message = set_client_setting(sys.argv[2], sys.argv[3])
@@ -981,7 +1200,7 @@ def main():
   if "--files" in sys.argv:
     account = read_account()
     account_path = account.get("accountPath", "")
-    authenticated = bool(account.get("serverUrl")) and Path(account_path).is_dir()
+    authenticated = folder_ready(account)
     empty = {"personal": 0, "team": 0, "external": 0, "teamFolders": 0, "all": 0}
     totals, files, conflicts = scan_files(account_path, limit, read_cached_mounts()) if authenticated else (empty, [], [])
     statuses = socket_file_statuses([row["path"] for row in files]) if files else {}
@@ -997,24 +1216,24 @@ def main():
   running = client_running()
   account = read_account()
   account_path = account.get("accountPath", "")
-  authenticated = bool(account.get("serverUrl")) and Path(account_path).is_dir()
-  details, sync_state = dbus_status() if running else ("", None)
-  paused = bool(account.get("paused"))
-  if running:
-    action_paused = pause_action_state()
-    if action_paused is not None:
-      paused = paused or action_paused
-  if sync_state is not None:
-    syncing = sync_state == 2
-    sync_error = sync_state == 3
-  else:
-    syncing = "sync" in details.lower() and "success" not in details.lower()
-    sync_error = False
+  authenticated = folder_ready(account)
+  folders = cloud_folders() if running else []
+  pause_states = [state for state in map(folder_paused, folders) if state is not None]
+  # With several folders, only call it paused when nothing syncs any more.
+  paused = all(pause_states) if pause_states else bool(account.get("paused"))
+  sync_error = any(folder["status"] == CLOUD_STATUS_ERROR for folder in folders)
+  syncing = any(folder["status"] == CLOUD_STATUS_SYNCING for folder in folders)
+  # Describe the folder that needs attention most.
+  relevant = CLOUD_STATUS_ERROR if sync_error else CLOUD_STATUS_SYNCING
+  details = next((folder["details"] for folder in folders if folder["status"] == relevant),
+                 folders[0]["details"] if folders else "")
   notify_sync_error(running and sync_error, details)
   if not installed:
     status_text = "Nextcloud Desktop is not installed"
   elif not running:
     status_text = "Nextcloud Desktop is stopped"
+  elif not authenticated:
+    status_text = "Sync folder not found" if account.get("accountPath") else "No sync folder set up"
   elif sync_error:
     status_text = details or "Synchronization error"
   elif paused:
@@ -1026,7 +1245,7 @@ def main():
     disk_free = shutil.disk_usage(account_path).free if account_path and Path(account_path).is_dir() else 0
   except OSError:
     disk_free = 0
-  print(json.dumps({"ok": True, "installed": installed, "running": running, "authenticated": authenticated, "syncing": syncing, "syncError": sync_error, "paused": paused, "statusText": status_text, "accountPath": account_path, "serverUrl": account.get("serverUrl", ""), "displayName": account.get("displayName", ""), "authBlocked": blocked_for > 0, "authMessage": RATE_LIMIT_MESSAGE if blocked_for > 0 else "",
+  print(json.dumps({"ok": True, "installed": installed, "running": running, "authenticated": authenticated, "syncing": syncing, "syncError": sync_error, "paused": paused, "pausable": bool(pause_states), "accountConfigured": bool(account.get("serverUrl")), "statusText": status_text, "accountPath": account_path, "serverUrl": account.get("serverUrl", ""), "displayName": account.get("displayName", ""), "authBlocked": blocked_for > 0, "authMessage": RATE_LIMIT_MESSAGE if blocked_for > 0 else "",
                     "vfsMode": account.get("vfsMode", "off"), "autoSyncNewMounts": account.get("autoSyncNewMounts", False),
                     "bigFolderLimitMb": account.get("bigFolderLimitMb", 0), "diskFreeBytes": disk_free,
                     "vfsAvailable": xattr_vfs_available(), "dismissedNotices": read_dismissed_notices(),
