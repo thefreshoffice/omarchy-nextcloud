@@ -884,7 +884,7 @@ Panel {
                 checked: cloud.vfsEnabled
                 hint: cloud.vfsEnabled
                   ? "Keep full copies again. Files that are online only will download."
-                  : "Keep files online until opened. Restarts the client."
+                  : "Keep new files online; download them from Folio. Restarts the client."
                 onToggled: cloud.setVirtualFiles(!cloud.vfsEnabled)
               }
 

@@ -89,9 +89,12 @@ state; existing client accounts are picked up as-is.
   client writing its own settings; entries read only at start-up (like
   on-demand files) restart the client to apply.
 - **On-demand files** can be switched on and off from Advanced when the client
-  ships the `xattr` virtual-files plugin. On-demand keeps files on the server
-  until you open them, which also stops new team folders and external storages
-  from filling the disk. Switching restarts the client, and turning it back off
+  ships the `xattr` virtual-files plugin. On-demand keeps new files on the
+  server, which also stops new team folders and external storages from filling
+  the disk. On Linux, opening an online-only file does not download it:
+  apps see an empty placeholder and may call it damaged. To download it, choose
+  **Nextcloud > Always Keep on This Device** in the [Folio menu](#folio-menu)
+  first. Switching restarts the client, and turning it back off
   downloads everything that is currently online-only. The `suffix` plugin is
   deliberately not offered: it renames every file on disk.
 - **The bar icon** is the Nextcloud mark with its state in the corner: a check
