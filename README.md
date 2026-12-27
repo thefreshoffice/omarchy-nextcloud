@@ -91,10 +91,11 @@ state; existing client accounts are picked up as-is.
 - **On-demand files** can be switched on and off from Advanced when the client
   ships the `xattr` virtual-files plugin. On-demand keeps new files on the
   server, which also stops new team folders and external storages from filling
-  the disk. On Linux, opening an online-only file does not download it:
-  apps see an empty placeholder and may call it damaged. To download it, choose
-  **Nextcloud > Always Keep on This Device** in the [Folio menu](#folio-menu)
-  first. Switching restarts the client, and turning it back off
+  the disk. With the client as Arch and Omarchy package it,
+  opening an online-only file does not download it:
+  apps see an empty placeholder and may call it damaged. Use
+  **Nextcloud > Download and Open** in the [Folio menu](#folio-menu) instead.
+  The file then stays on this device until you free up its space. Switching restarts the client, and turning it back off
   downloads everything that is currently online-only. The `suffix` plugin is
   deliberately not offered: it renames every file on disk.
 - **The bar icon** is the Nextcloud mark with its state in the corner: a check
@@ -134,8 +135,9 @@ When the Folio file manager is installed, the widget adds a Folio plugin to
 an open Folio window to load it. It gives you:
 
 - A **Nextcloud** submenu when you right-click files or folders in a sync
-  folder: open in the browser, share options, copy internal link, file actions,
-  activity, lock or unlock, always keep on this device, and free up local space.
+  folder: download and open, open in the browser, share options, copy internal
+  link, file actions, activity, lock or unlock, always keep on this device, and
+  free up local space.
 - The sync folder's status in Folio's sidebar.
 - Sync and storage state in the details column.
 

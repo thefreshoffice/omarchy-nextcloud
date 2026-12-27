@@ -9,7 +9,9 @@ A command is only sent when the client itself offers it for the selection.
 """
 import json
 import os
+import shutil
 import socket
+import subprocess
 import sys
 import time
 
@@ -34,6 +36,10 @@ NOTICES = {
 }
 SEPARATOR = "\x1e"
 MAX_REPLY = 1024 * 1024
+# Marks an online-only file.
+PLACEHOLDER_ATTRIBUTE = "user.nextcloud.hydrate_exec"
+# How long the client may leave a requested file alone before we give up.
+IDLE_LIMIT = float(os.environ.get("NEXTCLOUD_MENU_IDLE_LIMIT", "30"))
 
 
 class Failure(Exception):
@@ -102,7 +108,56 @@ def clean(paths):
   return paths
 
 
+def online_only(path):
+  try:
+    return PLACEHOLDER_ATTRIBUTE in os.listxattr(path)
+  except FileNotFoundError:
+    raise Failure("The file is no longer there.") from None
+
+
+def download(path):
+  """Have the client fetch an online-only file, and wait until it is here.
+
+  The Linux client has no command to download a file just once, so this keeps
+  it on the device, as Always Keep on This Device does. The client replaces the
+  placeholder in one go, so a file without the mark is complete.
+  """
+  client = Client(10)
+  if not client.menu(path).get("MAKE_AVAILABLE_LOCALLY", (False,))[0]:
+    raise Failure("Nextcloud doesn't offer to download this file.")
+  client.send("MAKE_AVAILABLE_LOCALLY", path)
+  client.settle()
+  active = asked = time.monotonic()
+  while online_only(path):
+    now = time.monotonic()
+    if now - asked >= 1:
+      asked = now
+      if Client(5).status(path) in ("SYNC", "NEW"):
+        active = now
+    if now - active > IDLE_LIMIT:
+      raise Failure("Nextcloud hasn't downloaded the file yet. Check that it is connected.")
+    time.sleep(0.2)
+
+
+def download_and_open(paths):
+  if len(paths) != 1:
+    raise Failure("Select one item for this.")
+  path, = clean(paths)
+  if not os.path.isfile(path):
+    raise Failure("Only files can be opened this way.")
+  fetched = online_only(path)
+  if fetched:
+    download(path)
+  launcher = ["uwsm-app", "--"] if shutil.which("uwsm-app") else []
+  # Folio ends everything in this process group once we finish.
+  subprocess.Popen([*launcher, "xdg-open", path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, start_new_session=True)
+  return {"notice": "Downloaded. The file stays on this device until you free up its space."} if fetched else {}
+
+
 def run(target, paths):
+  if target == "download":
+    return download_and_open(paths)
   if target not in COMMANDS or not paths:
     raise Failure("Nothing to do.")
   if len(paths) > 1 and target not in SEVERAL:

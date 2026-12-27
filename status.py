@@ -1195,10 +1195,10 @@ def sync_folder_paths():
 def folio_manifest(folders):
   """Folio's menus are one level deep and fixed, so files and folders each get their own."""
   under = [folder + "/" for folder in folders]
-  targets = [("open", "Open in Browser"), ("share", "Share Options…"), ("link", "Copy Internal Link"),
+  targets = [("download", "Download and Open"), ("open", "Open in Browser"), ("share", "Share Options…"), ("link", "Copy Internal Link"),
              ("actions", "File Actions…"), ("activity", "Activity"), ("lock", "Lock or Unlock File"),
              ("keep", "Always Keep on This Device"), ("free", "Free Up Local Space")]
-  files_only = ("activity", "lock")
+  files_only = ("download", "activity", "lock")
 
   def action(name, chosen, **limits):
     return {"id": name, "label": "Nextcloud", "command": ["./menu", "run"], "under": under,

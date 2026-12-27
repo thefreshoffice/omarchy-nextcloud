@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -268,7 +269,7 @@ class FolioTest(HomeTest):
 class FolioMenuTest(unittest.TestCase):
   """Runs the Folio command against a stand-in for the client's socket."""
 
-  def run_menu(self, target, paths, offered):
+  def run_menu(self, target, paths, offered, on_command=None, **extra):
     received = []
     with tempfile.TemporaryDirectory() as runtime:
       os.mkdir(f"{runtime}/Nextcloud")
@@ -290,12 +291,16 @@ class FolioMenuTest(unittest.TestCase):
                 connection.sendall(f"GET_MENU_ITEMS:BEGIN\n{rows}GET_MENU_ITEMS:END\n".encode())
               elif line.startswith("VERSION"):
                 connection.sendall(b"VERSION:1:1.1\n")
+              elif line.startswith("RETRIEVE_FILE_STATUS"):
+                connection.sendall(f"STATUS:OK:{line.rstrip().split(':', 1)[1]}\n".encode())
+              elif on_command:
+                on_command(line.rstrip("\n"))
 
         thread = threading.Thread(target=serve)
         thread.start()
         menu = Path(status.__file__).resolve().parent / "folio" / "menu"
         done = subprocess.run([str(menu), "run", *paths], capture_output=True, text=True,
-                              env={"XDG_RUNTIME_DIR": runtime, "FOLIO_TARGET": target, "PATH": "/usr/bin"})
+                              env={"XDG_RUNTIME_DIR": runtime, "FOLIO_TARGET": target, "PATH": "/usr/bin", **extra})
         if not received:
           # Refused before connecting: release the waiting accept().
           with socket.socket(socket.AF_UNIX) as waker:
@@ -307,6 +312,47 @@ class FolioMenuTest(unittest.TestCase):
     self.assertEqual(self.run_menu("free", ["/a b", "/c"], {"MAKE_ONLINE_ONLY": ""})[2], ["MAKE_ONLINE_ONLY:/a b\x1e/c"])
     self.assertEqual(self.run_menu("open", ["/a"], {"OPEN_PRIVATE_LINK": ""})[2], ["OPEN_PRIVATE_LINK:/a"])
     self.assertEqual(self.run_menu("lock", ["/a"], {"UNLOCK_FILE": ""})[2], ["UNLOCK_FILE:/a"])
+
+  def download(self, on_command=None, online_only=True, count=1):
+    """Run Download and Open on a file, with a stand-in for xdg-open. Returns the reply and what was opened."""
+    with tempfile.TemporaryDirectory(dir=Path.home() if os.access(Path.home(), os.W_OK) else None) as folder:
+      path, opened = Path(folder, "a b.txt"), Path(folder, "opened")
+      path.write_text(" " if online_only else "local")
+      if online_only:
+        try:
+          os.setxattr(path, status.PLACEHOLDER_ATTRIBUTE, b"x")
+        except OSError:
+          self.skipTest("no extended attributes here")
+      Path(folder, "xdg-open").write_text(f'#!/bin/sh\ncat "$1" > "{opened}.part"; mv "{opened}.part" "{opened}"\n')
+      Path(folder, "xdg-open").chmod(0o755)
+      for tool in ("python3", "cat", "mv"):
+        os.symlink(f"/usr/bin/{tool}", Path(folder, tool))
+      result = self.run_menu("download", [str(path)] * count, {"MAKE_AVAILABLE_LOCALLY": ""},
+                             on_command and (lambda line: on_command(path)), PATH=folder, NEXTCLOUD_MENU_IDLE_LIMIT="0.5")
+      deadline = time.monotonic() + (3 if result[0] == 0 else 0)
+      while not opened.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+      return (*result, opened.read_text() if opened.exists() else None)
+
+  def test_download_then_open(self):
+    def fetch(path):
+      time.sleep(0.3)
+      path.with_suffix(".new").write_text("contents")
+      path.with_suffix(".new").replace(path)
+
+    code, reply, sent, opened = self.download(fetch)
+    self.assertEqual((code, opened), (0, "contents"))
+    self.assertIn("notice", reply)
+    self.assertEqual([line.split(":")[0] for line in sent if not line.startswith("RETRIEVE")], ["MAKE_AVAILABLE_LOCALLY"])
+
+  def test_download_opens_a_local_file_right_away(self):
+    self.assertEqual(self.download(online_only=False), (0, {}, [], "local"))
+
+  def test_placeholder_is_never_opened(self):
+    code, reply, _, opened = self.download()
+    self.assertEqual((code, opened), (1, None))
+    self.assertIn("connected", reply["error"])
+    self.assertEqual(self.download(count=2)[::3], (1, None))
 
   def test_refuses_the_rest(self):
     for target, paths, offered in (("free", ["/a"], {"MAKE_ONLINE_ONLY": "d"}), ("share", ["/a"], {}),
