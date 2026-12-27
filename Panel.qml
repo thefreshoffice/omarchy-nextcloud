@@ -1062,19 +1062,34 @@ Panel {
                 textFormat: Text.PlainText
               }
 
-              Button {
-                visible: cloud.notifications.length > 1
-                enabled: !cloud.busy
-                opacity: enabled ? 1.0 : 0.45
-                anchors.right: parent.right
-                text: "Dismiss all"
-                tooltipText: "Dismiss every notification on the server (Shift+D)"
-                bordered: true
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                fontSize: Style.font.bodySmall
-                verticalPadding: Style.spacing.controlPaddingY
-                onClicked: cloud.dismissAllNotifications()
+              Item {
+                visible: cloud.notifications.length > 0
+                width: parent.width
+                implicitHeight: Math.max(notificationHeader.implicitHeight, dismissAllButton.implicitHeight)
+
+                PanelSectionHeader {
+                  id: notificationHeader
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: "NOTIFICATIONS"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                }
+
+                // In line with the rows' own dismiss buttons.
+                PanelActionButton {
+                  id: dismissAllButton
+                  visible: cloud.notifications.length > 1
+                  enabled: !cloud.busy
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(10)
+                  anchors.verticalCenter: parent.verticalCenter
+                  iconText: "\u{F039F}"
+                  tooltipText: "Dismiss all (Shift+D)"
+                  foreground: root.foreground
+                  hoverColor: root.urgent
+                  fontFamily: root.fontFamily
+                  onClicked: cloud.dismissAllNotifications()
+                }
               }
 
               Repeater {
