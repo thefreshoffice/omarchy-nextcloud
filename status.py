@@ -1105,6 +1105,92 @@ def notify_new_activity(files, conflicts):
            changed[0]["name"] if len(changed) == 1 else f"{len(changed)} files changed; latest: {changed[0]['name']}", "normal")
 
 
+FOLIO_FILES = {"menu": 0o755, "nextcloud.svg": 0o644}
+FOLIO_ID = "nextcloud"
+
+
+def sync_folder_paths():
+  """Every sync folder of every account, main one first."""
+  section = read_config().get("Accounts", {})
+  paths = [read_account().get("accountPath", "")]
+  paths += [path.rstrip("/") for key, path in sorted(section.items()) if FOLDER_KEY.fullmatch(key)]
+  return [path for path in dict.fromkeys(paths) if path and os.path.isdir(path)]
+
+
+def folio_manifest(folders):
+  """Folio's menus are one level deep and fixed, so files and folders each get their own."""
+  under = [folder + "/" for folder in folders]
+  targets = [("open", "Open in Browser"), ("share", "Share Options…"), ("link", "Copy Internal Link"),
+             ("actions", "File Actions…"), ("activity", "Activity"), ("lock", "Lock or Unlock File"),
+             ("keep", "Always Keep on This Device"), ("free", "Free Up Local Space")]
+  files_only = ("activity", "lock")
+
+  def action(name, chosen, **limits):
+    return {"id": name, "label": "Nextcloud", "command": ["./menu", "run"], "under": under,
+            "targets": [{"id": key, "name": label} for key, label in chosen], "busy": "Nextcloud: %1", **limits}
+
+  return {
+    "folio": 1,
+    # Folio ignores unknown keys. This one marks the folder as ours to replace.
+    "generatedBy": PLUGIN_ID,
+    "requires": ["nextcloud"],
+    "poll": {"command": ["./menu", "poll"], "every": 15},
+    "actions": [
+      action("files", targets, files=True),
+      action("folders", [row for row in targets if row[0] not in files_only], types=["inode/directory"]),
+    ],
+    "details": {"command": ["./menu", "details"], "under": under},
+  }
+
+
+def set_folio_menu(enabled):
+  """Add, update or remove the Folio plugin. Returns (ok, message)."""
+  data_home = os.environ.get("XDG_DATA_HOME", "")
+  plugins = Path(data_home if os.path.isabs(data_home) else Path.home() / ".local" / "share") / "folio" / "plugins"
+  target = plugins / FOLIO_ID
+  try:
+    exists = os.path.lexists(target)
+    if exists:
+      try:
+        manifest = json.loads(read_bounded(target / "manifest.json", MAX_STATE_BYTES))
+      except (OSError, ValueError, RecursionError):
+        manifest = None
+      if target.is_symlink() or not isinstance(manifest, dict) or manifest.get("generatedBy") != PLUGIN_ID:
+        # Someone else's plugin of the same name is left alone.
+        return (True, "") if not enabled else (False, f"Another Folio plugin is already at {target}")
+    folders = sync_folder_paths()
+    if not enabled:
+      if exists:
+        shutil.rmtree(target)
+      return True, ""
+    if shutil.which("folio") is None or not folders:
+      return True, ""
+    source = Path(__file__).resolve().parent / "folio"
+    wanted = {name: ((source / name).read_bytes(), mode) for name, mode in FOLIO_FILES.items()}
+    text = json.dumps(folio_manifest(folders), indent=2, ensure_ascii=False) + "\n"
+    # The manifest goes last: Folio only sees a plugin once it has one.
+    wanted["manifest.json"] = (text.encode("utf-8"), 0o644)
+    if not exists:
+      # Folio skips a plugin that a group could write to.
+      target.mkdir(mode=0o755, parents=True)
+      target.chmod(0o755)
+    directory = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+      for name, (data, mode) in wanted.items():
+        try:
+          current = read_bounded(name, MAX_STATE_BYTES, dir_fd=directory)
+          if current == data and stat.S_IMODE(os.stat(name, dir_fd=directory).st_mode) == mode:
+            continue
+        except OSError:
+          pass
+        write_atomic(name, data, directory, mode)
+    finally:
+      os.close(directory)
+    return True, ""
+  except OSError as error:
+    return False, f"Could not update the Folio menu: {error.strerror or error}"
+
+
 def main():
   if len(sys.argv) > 1 and sys.argv[1] == "--settings":
     if open_settings():
@@ -1132,6 +1218,12 @@ def main():
     if ok:
       return
     print(message or "Could not change on-demand file mode", file=sys.stderr)
+    raise SystemExit(1)
+  if len(sys.argv) > 2 and sys.argv[1] == "--folio":
+    ok, message = set_folio_menu(sys.argv[2] == "on")
+    if ok:
+      return
+    print(message, file=sys.stderr)
     raise SystemExit(1)
   if len(sys.argv) > 2 and sys.argv[1] == "--dismiss-notice":
     if dismiss_notice(sys.argv[2]):

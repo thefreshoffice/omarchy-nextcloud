@@ -108,6 +108,28 @@ state; existing client accounts are picked up as-is.
   every five minutes for notifications; the 30-second status poll does not scan
   the synchronized folder.
 
+## Folio menu
+
+When the Folio file manager is installed, the widget adds a Folio plugin to
+`~/.local/share/folio/plugins/nextcloud/` and keeps it up to date. Press F5 in
+an open Folio window to load it. It gives you:
+
+- A **Nextcloud** submenu when you right-click files or folders in a sync
+  folder: open in the browser, share options, copy internal link, file actions,
+  activity, lock or unlock, always keep on this device, and free up local space.
+- The sync folder's status in Folio's sidebar.
+- Sync and storage state in the details column.
+
+The entries call the running client over its local socket, and only when the
+client offers them for that selection. Folio menus are fixed, so an entry that
+does not apply says so in the status bar. Only the last two entries take several
+items, and a selection that mixes files and folders shows no menu. *Leave this
+share* is left out, because Folio cannot ask for confirmation first.
+
+Turn off **Nextcloud menu in Folio** in the widget settings to remove it. A
+Folio plugin named `nextcloud` that did not come from this widget is never
+touched.
+
 ## API security
 
 Nextcloud app passwords are independently revocable, but Nextcloud does not
@@ -166,6 +188,9 @@ python3 -m unittest discover tests
 ```
 
 ## Remove
+
+Turn off **Nextcloud menu in Folio** in the widget settings first, or delete
+`~/.local/share/folio/plugins/nextcloud/` afterwards.
 
 ```sh
 omarchy plugin remove io.github.thefreshoffice.nextcloud

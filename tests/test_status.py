@@ -1,7 +1,10 @@
 import json
 import os
+import socket
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -159,6 +162,92 @@ class RevealTest(HomeTest):
     self.assertEqual(self.reveal(path, "folio.desktop", code=1)[1], [["xdg-open", folder]])
     self.assertEqual(self.reveal(self.sync / "gone" / "x", "com.thisisgm.flea.desktop")[1], [["xdg-open", folder]])
     self.assertEqual(self.reveal(self.sync / ".." / "x", "")[0], False)
+
+
+class FolioTest(HomeTest):
+  def setUp(self):
+    super().setUp()
+    for patcher in (mock.patch.dict(os.environ, XDG_DATA_HOME=""), mock.patch.object(status.shutil, "which", return_value="/usr/bin/folio")):
+      patcher.start()
+      self.addCleanup(patcher.stop)
+    self.write(f'0\\url=https://c\n0\\Folders\\1\\localPath="{self.sync}/"')
+    self.plugin = self.home / ".local/share/folio/plugins/nextcloud"
+
+  def test_install_update_and_remove(self):
+    self.assertEqual(status.set_folio_menu(True), (True, ""))
+    manifest = json.loads((self.plugin / "manifest.json").read_text())
+    self.assertEqual(manifest["details"]["under"], [f"{self.sync}/"])
+    self.assertEqual([action["label"] for action in manifest["actions"]], ["Nextcloud", "Nextcloud"])
+    self.assertEqual((self.plugin / "menu").stat().st_mode & 0o777, 0o755)
+    (self.plugin / "menu").write_text("old")
+    self.assertEqual(status.set_folio_menu(True), (True, ""))
+    self.assertNotEqual((self.plugin / "menu").read_text(), "old")
+    self.assertEqual(status.set_folio_menu(False), (True, ""))
+    self.assertFalse(self.plugin.exists())
+
+  def test_other_plugin_is_left_alone(self):
+    self.plugin.mkdir(parents=True)
+    (self.plugin / "manifest.json").write_text('{"folio": 1}')
+    self.assertFalse(status.set_folio_menu(True)[0])
+    self.assertTrue(status.set_folio_menu(False)[0])
+    self.assertEqual((self.plugin / "manifest.json").read_text(), '{"folio": 1}')
+
+  def test_nothing_without_folio(self):
+    with mock.patch.object(status.shutil, "which", return_value=None):
+      self.assertEqual(status.set_folio_menu(True), (True, ""))
+    self.assertFalse(self.plugin.exists())
+
+
+class FolioMenuTest(unittest.TestCase):
+  """Runs the Folio command against a stand-in for the client's socket."""
+
+  def run_menu(self, target, paths, offered):
+    received = []
+    with tempfile.TemporaryDirectory() as runtime:
+      os.mkdir(f"{runtime}/Nextcloud")
+      with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(f"{runtime}/Nextcloud/socket")
+        listener.listen()
+        listener.settimeout(5)
+
+        def serve():
+          try:
+            connection, _ = listener.accept()
+          except OSError:
+            return
+          with connection, connection.makefile() as stream:
+            for line in stream:
+              received.append(line.rstrip("\n"))
+              if line.startswith("GET_MENU_ITEMS"):
+                rows = "".join(f"MENU_ITEM:{name}:{flag}:x\n" for name, flag in offered.items())
+                connection.sendall(f"GET_MENU_ITEMS:BEGIN\n{rows}GET_MENU_ITEMS:END\n".encode())
+              elif line.startswith("VERSION"):
+                connection.sendall(b"VERSION:1:1.1\n")
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+        menu = Path(status.__file__).resolve().parent / "folio" / "menu"
+        done = subprocess.run([str(menu), "run", *paths], capture_output=True, text=True,
+                              env={"XDG_RUNTIME_DIR": runtime, "FOLIO_TARGET": target, "PATH": "/usr/bin"})
+        if not received:
+          # Refused before connecting: release the waiting accept().
+          with socket.socket(socket.AF_UNIX) as waker:
+            waker.connect(f"{runtime}/Nextcloud/socket")
+        thread.join()
+    return done.returncode, json.loads(done.stdout), [line for line in received if not line.startswith(("GET_", "VERSION"))]
+
+  def test_sends_what_is_offered(self):
+    self.assertEqual(self.run_menu("free", ["/a b", "/c"], {"MAKE_ONLINE_ONLY": ""})[2], ["MAKE_ONLINE_ONLY:/a b\x1e/c"])
+    self.assertEqual(self.run_menu("open", ["/a"], {"OPEN_PRIVATE_LINK": ""})[2], ["OPEN_PRIVATE_LINK:/a"])
+    self.assertEqual(self.run_menu("lock", ["/a"], {"UNLOCK_FILE": ""})[2], ["UNLOCK_FILE:/a"])
+
+  def test_refuses_the_rest(self):
+    for target, paths, offered in (("free", ["/a"], {"MAKE_ONLINE_ONLY": "d"}), ("share", ["/a"], {}),
+                                   ("share", ["/a", "/b"], {"SHARE": ""}), ("free", ["/a\nSHARE:/b"], {"MAKE_ONLINE_ONLY": ""})):
+      with self.subTest(target=target, paths=paths):
+        code, reply, sent = self.run_menu(target, paths, offered)
+        self.assertEqual((code, sent), (1, []))
+        self.assertIn("error", reply)
 
 
 if __name__ == "__main__":

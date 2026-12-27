@@ -62,6 +62,7 @@ Item {
   readonly property bool busy: statusProcess.running || activityProcess.running || notificationProcess.running || fileProcess.running || controlProcess.running || opProcess.running || quotaProcess.running
   readonly property int refreshIntervalSec: intSetting("refreshIntervalSec", 30, 10, 3600)
   readonly property bool notificationsEnabled: setting("notificationsEnabled", true) === true
+  readonly property bool folioMenu: setting("folioMenu", true) === true
   readonly property int storageBudgetGb: intSetting("storageBudgetGb", 0, 0, 1000000)
   readonly property string safeServerUrl: safeHttpUrl(serverUrl)
 
@@ -82,6 +83,11 @@ Item {
     var match = text.match(/^(https?):\/\/([^\/?#]+)(?:[\/?#]|$)/i)
     return match && match[2].indexOf("@") === -1 ? text : ""
   }
+
+  // Settings arrive just after start-up, so wait for them to settle: a menu
+  // that is switched off must not appear for a moment first.
+  onFolioMenuChanged: folioTimer.restart()
+  onAccountPathChanged: folioTimer.restart()
 
   function refresh() {
     if (statusProcess.running || helperPath === "") return
@@ -325,6 +331,15 @@ Item {
 
   Timer { interval: root.refreshIntervalSec * 1000; repeat: true; running: true; triggeredOnStart: true; onTriggered: root.refresh() }
   Timer { interval: 300000; repeat: true; running: root.notificationsEnabled; triggeredOnStart: true; onTriggered: root.refreshFiles(false, true) }
+  Timer {
+    id: folioTimer
+    interval: 3000
+    running: true
+    onTriggered: {
+      if (folioProcess.running) restart()
+      else folioProcess.start(["/usr/bin/python3", "-I", root.helperPath, "--folio", root.folioMenu ? "on" : "off"])
+    }
+  }
   Timer { id: delayedRefresh; interval: 1500; repeat: false; onTriggered: root.refresh() }
   Timer {
     id: settleTimer
@@ -393,6 +408,11 @@ Item {
         root.lastError = error || "Nextcloud command failed"
       } else if (callback) callback()
     }
+  }
+
+  HelperProcess {
+    id: folioProcess
+    onFinished: function(ok, output, error) { if (!ok) console.warn("Nextcloud: " + (error || "Could not update the Folio menu")) }
   }
 
   HelperProcess {

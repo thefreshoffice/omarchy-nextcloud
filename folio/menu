@@ -1,0 +1,172 @@
+#!/usr/bin/python3 -I
+"""Nextcloud in Folio: talks to the running client over its local socket.
+
+  menu run <path>...     carry out FOLIO_TARGET, the chosen entry, on the selection
+  menu poll              the sync folders' status, and whether the menu applies
+  menu details <path>    how a file stands, for the details column
+
+A command is only sent when the client itself offers it for the selection.
+"""
+import json
+import os
+import socket
+import sys
+import time
+
+# Entry -> the client's commands for it, the first one offered wins.
+COMMANDS = {
+  "open": ("EDIT", "OPEN_PRIVATE_LINK"),
+  "share": ("SHARE",),
+  "link": ("COPY_PRIVATE_LINK",),
+  "actions": ("FILE_ACTIONS",),
+  "activity": ("ACTIVITY",),
+  "lock": ("LOCK_FILE", "UNLOCK_FILE"),
+  "keep": ("MAKE_AVAILABLE_LOCALLY",),
+  "free": ("MAKE_ONLINE_ONLY",),
+}
+SEVERAL = ("keep", "free")
+NOTICES = {
+  "COPY_PRIVATE_LINK": "Asked Nextcloud to copy the link.",
+  "LOCK_FILE": "Asked Nextcloud to lock the file.",
+  "UNLOCK_FILE": "Asked Nextcloud to unlock the file.",
+  "MAKE_AVAILABLE_LOCALLY": "Asked Nextcloud to keep this on the device.",
+  "MAKE_ONLINE_ONLY": "Asked Nextcloud to free up the space.",
+}
+SEPARATOR = "\x1e"
+MAX_REPLY = 1024 * 1024
+
+
+class Failure(Exception):
+  pass
+
+
+class Client:
+  def __init__(self, timeout):
+    self.deadline = time.monotonic() + timeout
+    self.buffer = b""
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    self.socket.settimeout(timeout)
+    self.socket.connect(os.path.join(runtime, "Nextcloud", "socket"))
+
+  def send(self, command, argument=""):
+    self.socket.sendall(os.fsencode(f"{command}:{argument}\n"))
+
+  def lines(self):
+    received = 0
+    while True:
+      while b"\n" in self.buffer:
+        line, self.buffer = self.buffer.split(b"\n", 1)
+        yield os.fsdecode(line)
+      left = self.deadline - time.monotonic()
+      if left <= 0:
+        raise Failure("Nextcloud took too long to answer.")
+      self.socket.settimeout(left)
+      chunk = self.socket.recv(65536)
+      received += len(chunk)
+      if not chunk or received > MAX_REPLY:
+        raise Failure("Nextcloud closed the connection.")
+      self.buffer += chunk
+
+  def menu(self, selection):
+    """{command: (enabled, label)} as the client offers it for the selection."""
+    self.send("GET_MENU_ITEMS", selection)
+    items = {}
+    for line in self.lines():
+      if line == "GET_MENU_ITEMS:END":
+        return items
+      parts = line.split(":", 3)
+      if parts[0] == "MENU_ITEM" and len(parts) == 4:
+        items[parts[1]] = ("d" not in parts[2], parts[3])
+
+  def status(self, path):
+    self.send("RETRIEVE_FOLDER_STATUS" if os.path.isdir(path) else "RETRIEVE_FILE_STATUS", path)
+    for line in self.lines():
+      parts = line.split(":", 2)
+      if len(parts) == 3 and parts[0] == "STATUS" and parts[2].rstrip("/") == path.rstrip("/"):
+        return parts[1].split("+")[0]
+
+  def settle(self):
+    """Wait until the client has read everything sent so far."""
+    self.send("VERSION")
+    for line in self.lines():
+      if line.startswith("VERSION:"):
+        return
+
+
+def clean(paths):
+  # The client knows its files by their real path.
+  paths = [os.path.realpath(path) for path in paths]
+  if any("\n" in path or SEPARATOR in path for path in paths):
+    raise Failure("Nextcloud can't take a name with a line break.")
+  return paths
+
+
+def run(target, paths):
+  if target not in COMMANDS or not paths:
+    raise Failure("Nothing to do.")
+  if len(paths) > 1 and target not in SEVERAL:
+    raise Failure("Select one item for this.")
+  selection = SEPARATOR.join(clean(paths))
+  client = Client(10)
+  offered = client.menu(selection)
+  command = next((name for name in COMMANDS[target] if offered.get(name, (False,))[0]), None)
+  if command is None:
+    raise Failure("Nextcloud doesn't offer this for the selection.")
+  client.send(command, selection)
+  client.settle()
+  return {"notice": NOTICES[command]} if command in NOTICES else {}
+
+
+def sync_folders():
+  with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "manifest.json"), encoding="utf-8") as stream:
+    return [path.rstrip("/") for path in json.load(stream)["details"]["under"]]
+
+
+def poll():
+  places = [{"path": path, "icon": "nextcloud.svg"} for path in sync_folders()]
+  try:
+    client = Client(5)
+    for place in places:
+      state = client.status(os.path.realpath(place["path"]))
+      if state in ("SYNC", "NEW"):
+        place.update(status="syncing", tone="warning")
+      elif state == "ERROR":
+        place.update(status="sync error", tone="error")
+  except (OSError, Failure):
+    return {"places": places, "actions": []}
+  return {"places": places}
+
+
+STATES = {"OK": "Up to date", "SYNC": "Syncing", "NEW": "Waiting to sync", "IGNORE": "Not synced", "ERROR": "Sync error"}
+
+
+def details(path):
+  try:
+    path, = clean([path])
+    client = Client(1.5)
+    state = STATES.get(client.status(path))
+    rows = [["Nextcloud", state]] if state else []
+    pin = client.menu(path).get("CURRENT_PIN")
+    return rows + ([["Storage", pin[1]]] if pin else [])
+  except (OSError, Failure):
+    return []
+
+
+def main():
+  mode, paths = sys.argv[1], sys.argv[2:]
+  if mode == "poll":
+    print(json.dumps(poll()))
+  elif mode == "details":
+    print(json.dumps(details(paths[0])))
+  elif mode == "run":
+    try:
+      print(json.dumps(run(os.environ.get("FOLIO_TARGET", ""), paths)))
+    except (OSError, Failure) as error:
+      message = str(error) if isinstance(error, Failure) else "Nextcloud isn't running."
+      print(json.dumps({"error": message}))
+      raise SystemExit(1)
+
+
+if __name__ == "__main__":
+  main()
