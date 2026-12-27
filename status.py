@@ -1030,6 +1030,36 @@ def socket_file_statuses(paths):
   return statuses
 
 
+def connected_folder_count():
+  """How many sync folders the client can sync right now, or None when it doesn't say.
+
+  The client greets every connection with a REGISTER_PATH line for each folder
+  that is neither paused nor offline. Its D-Bus status text also names the
+  connection state, but is only updated by a sync and is translated.
+  """
+  runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "/run/user/" + str(os.getuid()))
+  deadline = time.monotonic() + 2
+  received = b""
+  try:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+      connection.settimeout(2)
+      connection.connect(os.path.join(runtime_dir, "Nextcloud", "socket"))
+      # The answer to this comes after the greeting, which marks its end.
+      connection.sendall(b"VERSION:\n")
+      while not re.search(rb"^VERSION:.*\n", received, re.MULTILINE):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or len(received) > MAX_STATE_BYTES:
+          return None
+        connection.settimeout(remaining)
+        chunk = connection.recv(65536)
+        if not chunk:
+          return None
+        received += chunk
+  except OSError:
+    return None
+  return sum(line.startswith(b"REGISTER_PATH:") for line in received.splitlines())
+
+
 CONFLICT_PATTERN = re.compile(r"\(conflicted copy [^)]*\)|_conflict-")
 
 
@@ -1329,6 +1359,8 @@ def main():
   pause_states = [state for state in map(folder_paused, folders) if state is not None]
   # With several folders, only call it paused when nothing syncs any more.
   paused = all(pause_states) if pause_states else bool(account.get("paused"))
+  # A paused folder counts as offline too, so only look when one should sync.
+  connection_lost = authenticated and False in pause_states and connected_folder_count() == 0
   sync_error = any(folder["status"] == CLOUD_STATUS_ERROR for folder in folders)
   syncing = any(folder["status"] == CLOUD_STATUS_SYNCING for folder in folders)
   # Describe the folder that needs attention most.
@@ -1342,6 +1374,8 @@ def main():
     status_text = "Nextcloud Desktop is stopped"
   elif not authenticated:
     status_text = "Sync folder not found" if account.get("accountPath") else "No sync folder set up"
+  elif connection_lost:
+    status_text = "Not connected to the server"
   elif sync_error:
     status_text = details or "Synchronization error"
   elif paused:
@@ -1353,7 +1387,7 @@ def main():
     disk_free = shutil.disk_usage(account_path).free if account_path and Path(account_path).is_dir() else 0
   except OSError:
     disk_free = 0
-  print(json.dumps({"ok": True, "installed": installed, "running": running, "authenticated": authenticated, "syncing": syncing, "syncError": sync_error, "paused": paused, "pausable": bool(pause_states), "accountConfigured": bool(account.get("serverUrl")), "statusText": status_text, "accountPath": account_path, "serverUrl": account.get("serverUrl", ""), "displayName": account.get("displayName", ""), "authBlocked": blocked_for > 0, "authMessage": RATE_LIMIT_MESSAGE if blocked_for > 0 else "",
+  print(json.dumps({"ok": True, "installed": installed, "running": running, "authenticated": authenticated, "syncing": syncing, "syncError": sync_error, "connectionLost": connection_lost, "paused": paused, "pausable": bool(pause_states), "accountConfigured": bool(account.get("serverUrl")), "statusText": status_text, "accountPath": account_path, "serverUrl": account.get("serverUrl", ""), "displayName": account.get("displayName", ""), "authBlocked": blocked_for > 0, "authMessage": RATE_LIMIT_MESSAGE if blocked_for > 0 else "",
                     "vfsMode": account.get("vfsMode", "off"), "autoSyncNewMounts": account.get("autoSyncNewMounts", False),
                     "bigFolderLimitMb": account.get("bigFolderLimitMb", 0), "diskFreeBytes": disk_free,
                     "vfsAvailable": xattr_vfs_available(), "dismissedNotices": read_dismissed_notices(),

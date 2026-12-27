@@ -164,6 +164,37 @@ class RevealTest(HomeTest):
     self.assertEqual(self.reveal(self.sync / ".." / "x", "")[0], False)
 
 
+class ConnectionTest(unittest.TestCase):
+  def count(self, greeting):
+    with tempfile.TemporaryDirectory() as runtime, mock.patch.dict(os.environ, XDG_RUNTIME_DIR=runtime):
+      os.mkdir(f"{runtime}/Nextcloud")
+      with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(f"{runtime}/Nextcloud/socket")
+        listener.listen()
+        listener.settimeout(5)
+
+        def serve():
+          connection, _ = listener.accept()
+          with connection:
+            connection.sendall(greeting)
+            connection.recv(100)
+            connection.sendall(b"VERSION:35:1.1\n")
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+        result = status.connected_folder_count()
+        thread.join()
+    return result
+
+  def test_counts_connected_folders(self):
+    self.assertEqual(self.count(b"REGISTER_PATH:/a\nREGISTER_PATH:/VERSION:b\n"), 2)
+    self.assertEqual(self.count(b""), 0)
+
+  def test_unknown_without_client(self):
+    with tempfile.TemporaryDirectory() as runtime, mock.patch.dict(os.environ, XDG_RUNTIME_DIR=runtime):
+      self.assertIsNone(status.connected_folder_count())
+
+
 class DismissTest(unittest.TestCase):
   ACCOUNT = {"serverUrl": "https://c/", "credentialUser": "me"}
 

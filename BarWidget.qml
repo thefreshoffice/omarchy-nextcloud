@@ -12,8 +12,8 @@ BarWidget {
   readonly property var service: panelLoader.item ? panelLoader.item.service : null
   readonly property bool active: service ? service.active : false
   readonly property bool syncing: service ? service.syncing : false
-  readonly property bool syncError: service ? service.syncError : false
-  readonly property color iconColor: syncError
+  readonly property bool trouble: service ? service.trouble : false
+  readonly property color iconColor: trouble
     ? (bar ? bar.urgent : Commons.Color.urgent)
     : active
       ? (bar ? bar.barForeground : Commons.Color.foreground)
@@ -77,11 +77,11 @@ BarWidget {
           radius: width / 2
           anchors.right: parent.right
           anchors.bottom: parent.bottom
-          color: root.syncError ? (root.bar ? root.bar.urgent : Commons.Color.urgent) : Commons.Color.accent
-          visible: root.syncing || root.syncError
+          color: root.trouble ? (root.bar ? root.bar.urgent : Commons.Color.urgent) : Commons.Color.accent
+          visible: root.syncing || root.trouble
 
           SequentialAnimation on opacity {
-            running: root.syncing && !root.syncError
+            running: root.syncing && !root.trouble
             loops: Animation.Infinite
             onRunningChanged: if (!running) badge.opacity = 1
             NumberAnimation { to: 0.25; duration: 500 }

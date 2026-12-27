@@ -13,7 +13,12 @@ Item {
   property bool pausable: false
   property bool syncing: false
   property bool syncError: false
+  property bool connectionLost: false
+  property int _lostChecks: 0
   property bool authBlocked: false
+  // Anything that keeps files from syncing until it is resolved. A client that
+  // is stopped or paused on purpose is not trouble.
+  readonly property bool trouble: active && (syncError || connectionLost || authBlocked || (accountConfigured && !authenticated))
   property string authMessage: ""
   property string vfsMode: "off"
   property bool autoSyncNewMounts: false
@@ -216,6 +221,11 @@ Item {
     pausable = parsed.pausable === true
     syncing = parsed.syncing === true
     syncError = parsed.syncError === true
+    // The client is briefly offline while it starts or the network changes, so
+    // only a second failed check in a row counts.
+    _lostChecks = parsed.connectionLost === true ? _lostChecks + 1 : 0
+    connectionLost = _lostChecks >= 2
+    if (_lostChecks === 1) recheckTimer.restart()
     authBlocked = parsed.authBlocked === true
     authMessage = String(parsed.authMessage || "")
     vfsMode = String(parsed.vfsMode || "off")
@@ -347,6 +357,7 @@ Item {
       else folioProcess.start(["/usr/bin/python3", "-I", root.helperPath, "--folio", root.folioMenu ? "on" : "off"])
     }
   }
+  Timer { id: recheckTimer; interval: 8000; repeat: false; onTriggered: root.refresh() }
   Timer { id: delayedRefresh; interval: 1500; repeat: false; onTriggered: root.refresh() }
   Timer {
     id: settleTimer

@@ -91,6 +91,11 @@ state; existing client accounts are picked up as-is.
   from filling the disk. Switching restarts the client, and turning it back off
   downloads everything that is currently online-only. The `suffix` plugin is
   deliberately not offered: it renames every file on disk.
+- **Connection trouble** turns the bar icon, its badge dot and the panel header
+  the theme's urgent color, the one Omarchy's own warning indicators use: when
+  the client cannot reach the server or is signed out, when the server blocks
+  this device, or when the sync folder is missing. A lost connection has to
+  fail two checks in a row, so a short interruption does not flash.
 - **Sync errors** reported by the client turn the bar icon and its badge dot
   urgent, color the panel header, and raise a one-shot urgent notification
   when the account enters the error state.

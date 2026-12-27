@@ -542,7 +542,7 @@ Panel {
               width: parent.width
               title: "Nextcloud"
               meta: cloud.active ? Model.plain(cloud.statusText) : "Client stopped"
-              foreground: cloud.syncError ? root.urgent : root.foreground
+              foreground: cloud.trouble ? root.urgent : root.foreground
               fontFamily: root.fontFamily
               iconOpacity: cloud.active ? 1.0 : 0.5
               iconComponent: Component {
