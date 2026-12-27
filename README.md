@@ -5,7 +5,7 @@ sync status, recent local activity, server activities and notifications,
 storage use and server quota, sync-conflict alerts, pause/resume control,
 and shortcuts for the local folder, settings, and the configured server.
 
-![Nextcloud panel](preview.png)
+![The Nextcloud panel with recent changes and notifications, showing example data](preview.png)
 
 ## Requirements
 
