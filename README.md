@@ -5,7 +5,7 @@ sync status, recent local activity, server activities and notifications,
 storage use and server quota, sync-conflict alerts, pause/resume control,
 and shortcuts for the local folder, settings, and the configured server.
 
-![The Nextcloud panel with notifications and recent changes, showing example data](preview.png)
+![Nextcloud for Omarchy: sync status, notifications, activities, the Folio menu, storage and alerts](preview.png)
 
 ## Requirements
 
@@ -36,6 +36,8 @@ client automatically and reflects its installed, running, and signed-in
 state; existing client accounts are picked up as-is.
 
 ## Usage
+
+![The panel on Notifications and on Recent changes, showing example data](panel.png)
 
 - Left click opens the details panel.
 - Middle click opens the local Nextcloud folder.
@@ -108,9 +110,12 @@ state; existing client accounts are picked up as-is.
   served inside your sync folder but belong to the team folder or storage
   owner, not to your personal quota. The panel therefore reports *Personal
   files* (what the quota counts), *Team folders* (count and size), and
-  *External storage* on their own lines, so the local numbers agree with the
-  server's. Mount types come from a `nc:mount-type` PROPFIND on the account
+  *Shared with you* and *External storage* on their own lines, so the local
+  numbers agree with the server's. Mount types come from a `nc:mount-type` PROPFIND on the account
   root and are cached, so the local scan needs no network.
+- **On this device** appears when files are online-only, and shows how much is
+  really stored here. The other lines then use the server's sizes, because an
+  online-only file takes up no space locally.
 - **Server storage** shows the account quota with a usage meter once the
   Activities or Notifications tab has loaded. Capped accounts use the server
   quota; unlimited accounts use the server's reported free space, or the
@@ -175,7 +180,7 @@ re-adding the account and pruning obsolete keyring entries.
 The helper stores its state as private files under
 `~/.local/state/omarchy/io.github.thefreshoffice.nextcloud/`: the time of the
 last seen change, the paths of known sync conflicts, a sync-error flag, the
-top-level folder names with their mount type, dismissed notices, and the
+top-level folder names with their mount type and size, dismissed notices, and the
 identity of the working keyring entry.
 
 ## Upgrading from 1.5.1 or older

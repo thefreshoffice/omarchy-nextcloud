@@ -782,6 +782,24 @@ def read_cached_mounts():
   return {str(name): str(kind) for name, kind in mounts.items()} if isinstance(mounts, dict) else {}
 
 
+def read_server_sizes(root_path, mounts):
+  """What the synced top-level items hold on the server, by kind, or None when unknown."""
+  sizes = read_state("sizes.json")
+  if not isinstance(sizes, dict):
+    return None
+  totals = {"personal": 0, "team": 0, "shared": 0, "external": 0}
+  for name, size in sizes.items():
+    # An item that is not here was left out of the sync.
+    if os.path.lexists(os.path.join(root_path, name)):
+      totals[mount_bucket(mounts.get(name, ""))] += row_id(size)
+  return totals
+
+
+def mount_bucket(kind):
+  """Which total a top-level item belongs to. Only personal ones count toward the quota."""
+  return {"group": "team", "shared": "shared", "external": "external"}.get(kind.split("-")[0], "personal")
+
+
 def fetch_mount_types(account, passwords):
   """Map top-level folder name -> Nextcloud mount type ("group", "external", "").
 
@@ -795,8 +813,8 @@ def fetch_mount_types(account, passwords):
   if rate_limited_seconds_left() > 0:
     return {}
   endpoint = server_url + "/remote.php/dav/files/" + urllib.parse.quote(user) + "/"
-  body = ('<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:nc="http://nextcloud.org/ns">'
-          '<d:prop><nc:mount-type/></d:prop></d:propfind>').encode("utf-8")
+  body = ('<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:nc="http://nextcloud.org/ns" xmlns:oc="http://owncloud.org/ns">'
+          '<d:prop><nc:mount-type/><oc:size/></d:prop></d:propfind>').encode("utf-8")
   opener = urllib.request.build_opener(NoRedirectHandler())
   attempts = 0
   for key, password in passwords:
@@ -829,6 +847,7 @@ def fetch_mount_types(account, passwords):
   else:
     return read_cached_mounts()
   mounts = {}
+  sizes = {}
   base = urllib.parse.urlsplit(endpoint).path.rstrip("/")
   for block in re.findall(r"<d:response>(.*?)</d:response>", payload.decode("utf-8", "replace"), re.S):
     href = re.search(r"<d:href>([^<]*)</d:href>", block)
@@ -842,7 +861,10 @@ def fetch_mount_types(account, passwords):
       continue
     kind = re.search(r"<nc:mount-type>([^<]*)</nc:mount-type>", block)
     mounts[name] = kind.group(1).strip() if kind else ""
+    size = re.search(r"<oc:size>(\d{1,18})</oc:size>", block)
+    sizes[name] = int(size.group(1)) if size else 0
   if mounts:
+    write_state("sizes.json", sizes)
     write_state("mounts.json", mounts)
   return mounts
 
@@ -1063,6 +1085,17 @@ def connected_folder_count():
 CONFLICT_PATTERN = re.compile(r"\(conflicted copy [^)]*\)|_conflict-")
 
 
+# Marks an online-only file, whose size on disk says nothing about its contents.
+PLACEHOLDER_ATTRIBUTE = "user.nextcloud.hydrate_exec"
+
+
+def is_placeholder(path):
+  try:
+    return PLACEHOLDER_ATTRIBUTE in os.listxattr(path)
+  except OSError:
+    return False
+
+
 def scan_files(root_path, limit, mounts=None):
   """Walk the sync folder. Returns (totals, recent, conflicts).
 
@@ -1071,7 +1104,7 @@ def scan_files(root_path, limit, mounts=None):
   separately so the panel does not compare them against the wrong budget.
   """
   mounts = mounts or {}
-  totals = {"personal": 0, "team": 0, "external": 0, "teamFolders": 0}
+  totals = {"personal": 0, "team": 0, "shared": 0, "external": 0, "teamFolders": 0, "onlineOnly": 0}
   total = 0
   counter = 0
   recent = []
@@ -1093,12 +1126,15 @@ def scan_files(root_path, limit, mounts=None):
           stat = os.stat(file_path)
         except OSError:
           continue
-        total += stat.st_size
+        # Reading attributes of every file is only needed for the tiny ones.
+        online_only = stat.st_size <= 1 and is_placeholder(file_path)
+        size = 0 if online_only else stat.st_size
+        totals["onlineOnly"] += online_only
+        total += size
         rel = os.path.relpath(file_path, root_path)
         top = rel.split(os.sep, 1)[0] if os.sep in rel else ""
         kind = mounts.get(top, "") if top else ""
-        bucket = "team" if kind == "group" else "external" if kind == "external" else "personal"
-        totals[bucket] += stat.st_size
+        totals[mount_bucket(kind)] += size
         folder = os.path.dirname(rel)
         row = {"name": name, "path": file_path, "folder": "/" if folder in ("", ".") else folder, "modifiedTs": int(stat.st_mtime), "sizeBytes": stat.st_size}
         if CONFLICT_PATTERN.search(name) and len(conflicts) < 20:
@@ -1344,10 +1380,17 @@ def main():
     statuses = socket_file_statuses([row["path"] for row in files]) if files else {}
     for row in files:
       row["syncStatus"] = statuses.get(row["path"], "")
+    # Online-only files have no size here, so take the server's figures instead.
+    sizes_known = True
+    if totals.get("onlineOnly"):
+      server_sizes = read_server_sizes(account_path, read_cached_mounts())
+      sizes_known = server_sizes is not None
+      totals.update(server_sizes or {})
     if "--notify" in sys.argv and authenticated:
       notify_new_activity(files, conflicts)
     print(json.dumps({"ok": True, "usedBytes": totals.get("personal", 0), "localBytes": totals.get("all", 0),
-                      "teamBytes": totals.get("team", 0), "externalBytes": totals.get("external", 0),
+                      "onlineOnlyFiles": totals.get("onlineOnly", 0), "sizesKnown": sizes_known,
+                      "teamBytes": totals.get("team", 0), "externalBytes": totals.get("external", 0), "sharedBytes": totals.get("shared", 0),
                       "teamFolders": totals.get("teamFolders", 0), "files": files, "conflicts": conflicts}))
     return
   installed = shutil.which("nextcloud") is not None

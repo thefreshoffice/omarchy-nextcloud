@@ -164,6 +164,26 @@ class RevealTest(HomeTest):
     self.assertEqual(self.reveal(self.sync / ".." / "x", "")[0], False)
 
 
+class OnlineOnlyTest(HomeTest):
+  def test_placeholders_do_not_count_as_local(self):
+    (self.sync / "Team").mkdir()
+    (self.sync / "here.txt").write_bytes(b"x" * 100)
+    (self.sync / "one").write_bytes(b"x")
+    (self.sync / "Team" / "away.bin").write_bytes(b"\0")
+    with mock.patch.object(status, "is_placeholder", side_effect=lambda path: path.endswith("away.bin")):
+      totals, files, _ = status.scan_files(str(self.sync), 10, {"Team": "group"})
+    self.assertEqual((totals["personal"], totals["team"], totals["all"], totals["onlineOnly"]), (101, 0, 101, 1))
+    self.assertEqual(len(files), 3)
+
+  def test_server_sizes(self):
+    mounts = {"Team": "group", "Given": "shared", "Disk": "external"}
+    self.assertIsNone(status.read_server_sizes(str(self.sync), mounts))
+    for name in ("Mine", "Team", "Given"):
+      (self.sync / name).mkdir()
+    status.write_state("sizes.json", {"Mine": 5, "Team": 7, "Given": 11, "Disk": 13, "Broken": "x"})
+    self.assertEqual(status.read_server_sizes(str(self.sync), mounts), {"personal": 5, "team": 7, "shared": 11, "external": 0})
+
+
 class ConnectionTest(unittest.TestCase):
   def count(self, greeting):
     with tempfile.TemporaryDirectory() as runtime, mock.patch.dict(os.environ, XDG_RUNTIME_DIR=runtime):

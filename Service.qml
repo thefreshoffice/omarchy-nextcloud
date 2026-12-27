@@ -58,8 +58,12 @@ Item {
   property string displayName: ""
   property double usedBytes: 0
   property double localBytes: 0
+  property int onlineOnlyFiles: 0
+  // False until the server has told how large the online-only files are.
+  property bool sizesKnown: true
   property double teamBytes: 0
   property double externalBytes: 0
+  property double sharedBytes: 0
   property int teamFolders: 0
   property var files: []
   property var activities: []
@@ -253,8 +257,11 @@ Item {
     if (!parsed.ok) { lastError = parsed.lastError || "Could not scan Nextcloud files"; return }
     usedBytes = Number(parsed.usedBytes || 0)
     localBytes = Number(parsed.localBytes || 0)
+    onlineOnlyFiles = Number(parsed.onlineOnlyFiles || 0)
+    sizesKnown = parsed.sizesKnown !== false
     teamBytes = Number(parsed.teamBytes || 0)
     externalBytes = Number(parsed.externalBytes || 0)
+    sharedBytes = Number(parsed.sharedBytes || 0)
     teamFolders = Number(parsed.teamFolders || 0)
     files = parsed.files || []
     conflicts = parsed.conflicts || []
@@ -285,7 +292,11 @@ Item {
     if (!parsed.ok) { notificationError = parsed.lastError || "Could not read Nextcloud notifications"; return }
     notifications = parsed.notifications || []
     notificationError = String(parsed.notificationError || "")
-    if (notificationError === "") notificationsFetchedAt = Date.now()
+    if (notificationError === "") {
+      notificationsFetchedAt = Date.now()
+      // The same request brought the sizes.
+      if (!sizesKnown) refreshFiles(true, false)
+    }
     applyQuota(parsed)
   }
 

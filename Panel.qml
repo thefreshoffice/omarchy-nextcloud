@@ -755,13 +755,15 @@ Panel {
             width: parent.width
             spacing: Style.spacing.labelGap
 
-            InfoPair { label: "Personal files"; value: Model.formatBytes(cloud.usedBytes) }
+            InfoPair { label: "Personal files"; value: cloud.sizesKnown ? Model.formatBytes(cloud.usedBytes) : "Checking…" }
             InfoPair {
               visible: cloud.teamFolders > 0
               label: "Team folders"
-              value: cloud.teamFolders + (cloud.teamFolders === 1 ? " folder \u00b7 " : " folders \u00b7 ") + Model.formatBytes(cloud.teamBytes)
+              value: cloud.teamFolders + (cloud.teamFolders === 1 ? " folder \u00b7 " : " folders \u00b7 ") + (cloud.sizesKnown ? Model.formatBytes(cloud.teamBytes) : "Checking…")
             }
+            InfoPair { visible: cloud.sharedBytes > 0; label: "Shared with you"; value: Model.formatBytes(cloud.sharedBytes) }
             InfoPair { visible: cloud.externalBytes > 0; label: "External storage"; value: Model.formatBytes(cloud.externalBytes) }
+            InfoPair { visible: cloud.onlineOnlyFiles > 0; label: "On this device"; value: Model.formatBytes(cloud.localBytes) }
             InfoPair { visible: cloud.quotaKnown; label: "Server storage"; value: root.quotaText }
 
             Item {
