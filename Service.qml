@@ -15,7 +15,7 @@ Item {
   property bool syncError: false
   property bool connectionLost: false
   property bool synced: false
-  // The state NextcloudIcon draws.
+  // The state NextcloudIcon marks.
   readonly property string iconMode: !active ? "" : trouble ? "alert" : paused ? "paused" : syncing ? "syncing"
     : conflicts.length > 0 ? "alert" : synced ? "synced" : ""
   property int _lostChecks: 0

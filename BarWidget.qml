@@ -65,7 +65,7 @@ BarWidget {
       Item {
         NextcloudIcon {
           anchors.centerIn: parent
-          iconSize: Style.space(17)
+          iconSize: Style.space(20)
           color: root.iconColor
           mode: root.iconMode
           opacity: root.active ? 1.0 : 0.6

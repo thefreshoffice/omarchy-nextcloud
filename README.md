@@ -91,10 +91,11 @@ state; existing client accounts are picked up as-is.
   from filling the disk. Switching restarts the client, and turning it back off
   downloads everything that is currently online-only. The `suffix` plugin is
   deliberately not offered: it renames every file on disk.
-- **The cloud icon** shows the state at a glance: a check mark when everything is
-  synced, arrows while syncing, bars when paused, an exclamation mark when
-  something needs attention, such as a conflict, and an empty, dimmed cloud when
-  the client is stopped.
+- **The bar icon** is the Nextcloud mark with its state in the corner: a check
+  mark when everything is synced, a turning arc while syncing, bars when paused,
+  and an exclamation mark when something needs attention, such as a conflict.
+  It is dimmed, without a mark, when the client is stopped. It is drawn as
+  shapes, so it stays sharp at every display scale.
 - **Connection trouble** turns the bar icon and the panel header the theme's urgent color, the one Omarchy's own warning indicators use: when
   the client cannot reach the server or is signed out, when the server blocks
   this device, or when the sync folder is missing. A lost connection has to
