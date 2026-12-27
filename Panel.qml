@@ -1075,20 +1075,50 @@ Panel {
                   fontFamily: root.fontFamily
                 }
 
-                // In line with the rows' own dismiss buttons.
-                PanelActionButton {
+                // The rows' own dismiss symbol, in line with theirs, plus a label.
+                Row {
                   id: dismissAllButton
+                  readonly property color tone: dismissAllArea.containsMouse ? root.urgent : root.foreground
                   visible: cloud.notifications.length > 1
-                  enabled: !cloud.busy
+                  opacity: cloud.busy ? 0.45 : 1.0
                   anchors.right: parent.right
-                  anchors.rightMargin: Style.space(10)
+                  anchors.rightMargin: Style.space(10) + Style.space(6)
                   anchors.verticalCenter: parent.verticalCenter
-                  iconText: "\u{F039F}"
-                  tooltipText: "Dismiss all (Shift+D)"
-                  foreground: root.foreground
-                  hoverColor: root.urgent
-                  fontFamily: root.fontFamily
+                  spacing: Style.space(8)
+
+                  Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: "Dismiss all"
+                    color: dismissAllButton.tone
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                  Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: "\u{F0156}"
+                    color: dismissAllButton.tone
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                  }
+                }
+
+                MouseArea {
+                  id: dismissAllArea
+                  anchors.fill: dismissAllButton
+                  anchors.margins: -Style.space(6)
+                  visible: dismissAllButton.visible
+                  enabled: !cloud.busy
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
                   onClicked: cloud.dismissAllNotifications()
+
+                  PanelToolTip {
+                    visible: dismissAllArea.containsMouse
+                    text: "Dismiss every notification on the server (Shift+D)"
+                    fontFamily: root.fontFamily
+                  }
                 }
               }
 
