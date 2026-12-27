@@ -756,6 +756,15 @@ def dismiss_server_notification(account, notification_id, passwords):
   return error
 
 
+def dismiss_all_server_notifications(account, passwords):
+  server_url = str(account.get("serverUrl", "")).rstrip("/")
+  if not server_url or not account.get("credentialUser"):
+    return "Nextcloud account details are unavailable"
+  endpoint = server_url + "/ocs/v2.php/apps/notifications/api/v2/notifications?format=json"
+  _, error = ocs_json(account, endpoint, passwords, "notification", method="DELETE")
+  return error
+
+
 def read_dismissed_notices():
   keys = read_state("notices.json")
   return sorted({str(key) for key in keys}) if isinstance(keys, list) else []
@@ -1245,6 +1254,13 @@ def main():
   if len(sys.argv) > 1 and sys.argv[1] == "--file-status":
     print(json.dumps({"ok": True, "statuses": socket_file_statuses(sys.argv[2:])}))
     return
+  if len(sys.argv) > 1 and sys.argv[1] == "--dismiss-all-notifications":
+    account = read_account()
+    error = dismiss_all_server_notifications(account, keyring_passwords(account))
+    if not error:
+      return
+    print(error, file=sys.stderr)
+    raise SystemExit(1)
   if len(sys.argv) > 2 and sys.argv[1] == "--dismiss-notification":
     account = read_account()
     error = dismiss_server_notification(account, sys.argv[2], keyring_passwords(account))

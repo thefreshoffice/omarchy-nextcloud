@@ -58,7 +58,8 @@ state; existing client accounts are picked up as-is.
 - **Notifications** lists the server's pending notification-bell items and can
   dismiss them on the server — unlike closing the client's popup, a dismissed
   notification stays gone after the client reconnects. With the cursor on a
-  notification, `x` dismisses it.
+  notification, `x` dismisses it. **Dismiss all**, or `Shift+D`, clears every
+  pending notification on the server at once, including any not shown here.
 - **Pause/Resume**: the small pause button beside the client toggle in the
   panel header pauses or resumes every sync folder via the client's
   CloudProviders D-Bus action. It appears once the client has a sync folder;
@@ -140,8 +141,9 @@ opened or manually refreshed, caches successful results for five minutes,
 refuses redirects, limits responses to 1 MiB of JSON, and retains only the
 fields displayed by the panel. The endpoints used are fixed: `GET` on the
 Activity API v2 and Notifications API v2 plus `GET` on `cloud/user` for the
-quota, and `DELETE` on a single Notifications API v2 id — the only write, sent
-exclusively when the user dismisses that notification. Activity and
+quota, and `DELETE` on a single Notifications API v2 id or on the whole
+notification list — the only writes, sent exclusively when the user dismisses
+that notification or all of them. Activity and
 notification links are limited to HTTP(S) URLs on the configured Nextcloud
 server origin.
 

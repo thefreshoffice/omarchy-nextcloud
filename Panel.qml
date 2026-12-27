@@ -516,6 +516,7 @@ Panel {
         else if (text === "o" || text === "O") cloud.openFolder()
         else if (text === "c" || text === "C") cloud.openClient()
         else if (text === "a" || text === "A") root.advancedOpen = !root.advancedOpen
+        else if (text === "D" && root.listVisible() && root.activityView === "notifications") cloud.dismissAllNotifications()
         else if ((text === "x" || text === "X") && root.cursorActive && root.focusSection === "list" && root.activityView === "notifications") {
           var row = notificationRepeater.itemAt(root.notificationIndex)
           if (row) row.dismiss()
@@ -1059,6 +1060,21 @@ Panel {
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
                 textFormat: Text.PlainText
+              }
+
+              Button {
+                visible: cloud.notifications.length > 1
+                enabled: !cloud.busy
+                opacity: enabled ? 1.0 : 0.45
+                anchors.right: parent.right
+                text: "Dismiss all"
+                tooltipText: "Dismiss every notification on the server (Shift+D)"
+                bordered: true
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                verticalPadding: Style.spacing.controlPaddingY
+                onClicked: cloud.dismissAllNotifications()
               }
 
               Repeater {

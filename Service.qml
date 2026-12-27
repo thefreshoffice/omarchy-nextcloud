@@ -124,6 +124,13 @@ Item {
     opProcess.start(["/usr/bin/python3", "-I", helperPath, "--dismiss-notification", String(numeric)])
   }
 
+  function dismissAllNotifications() {
+    if (notifications.length === 0 || opProcess.running || helperPath === "") return
+    actionStatus = "Dismissing all notifications…"
+    opProcess.onDone = function() { actionStatus = ""; refreshNotifications(true) }
+    opProcess.start(["/usr/bin/python3", "-I", helperPath, "--dismiss-all-notifications"])
+  }
+
   function setSyncPaused(value) {
     if (opProcess.running || helperPath === "" || !running) return
     opProcess.onDone = function() { delayedRefresh.restart() }

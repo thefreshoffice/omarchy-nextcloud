@@ -164,6 +164,22 @@ class RevealTest(HomeTest):
     self.assertEqual(self.reveal(self.sync / ".." / "x", "")[0], False)
 
 
+class DismissTest(unittest.TestCase):
+  ACCOUNT = {"serverUrl": "https://c/", "credentialUser": "me"}
+
+  def test_dismiss_all_deletes_the_list(self):
+    with mock.patch.object(status, "ocs_json", return_value=({}, "")) as request:
+      self.assertEqual(status.dismiss_all_server_notifications(self.ACCOUNT, [("key", "secret")]), "")
+    self.assertEqual(request.call_args.args[1], "https://c/ocs/v2.php/apps/notifications/api/v2/notifications?format=json")
+    self.assertEqual(request.call_args.kwargs, {"method": "DELETE"})
+
+  def test_single_dismiss_never_widens_to_all(self):
+    with mock.patch.object(status, "ocs_json", return_value=({}, "")) as request:
+      for value in ("", "/", "1/..", None):
+        self.assertNotEqual(status.dismiss_server_notification(self.ACCOUNT, value, []), "")
+    request.assert_not_called()
+
+
 class FolioTest(HomeTest):
   def setUp(self):
     super().setUp()
