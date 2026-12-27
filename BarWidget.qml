@@ -11,7 +11,7 @@ BarWidget {
 
   readonly property var service: panelLoader.item ? panelLoader.item.service : null
   readonly property bool active: service ? service.active : false
-  readonly property bool syncing: service ? service.syncing : false
+  property string iconMode: service ? service.iconMode : ""
   readonly property bool trouble: service ? service.trouble : false
   readonly property color iconColor: trouble
     ? (bar ? bar.urgent : Commons.Color.urgent)
@@ -65,28 +65,10 @@ BarWidget {
       Item {
         NextcloudIcon {
           anchors.centerIn: parent
-          iconSize: Style.space(15)
+          iconSize: Style.space(17)
           color: root.iconColor
+          mode: root.iconMode
           opacity: root.active ? 1.0 : 0.6
-        }
-
-        Rectangle {
-          id: badge
-          width: Style.space(4)
-          height: width
-          radius: width / 2
-          anchors.right: parent.right
-          anchors.bottom: parent.bottom
-          color: root.trouble ? (root.bar ? root.bar.urgent : Commons.Color.urgent) : Commons.Color.accent
-          visible: root.syncing || root.trouble
-
-          SequentialAnimation on opacity {
-            running: root.syncing && !root.trouble
-            loops: Animation.Infinite
-            onRunningChanged: if (!running) badge.opacity = 1
-            NumberAnimation { to: 0.25; duration: 500 }
-            NumberAnimation { to: 1.0; duration: 500 }
-          }
         }
       }
     }

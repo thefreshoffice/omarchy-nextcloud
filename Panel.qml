@@ -546,7 +546,7 @@ Panel {
               fontFamily: root.fontFamily
               iconOpacity: cloud.active ? 1.0 : 0.5
               iconComponent: Component {
-                NextcloudIcon { iconSize: Style.font.display * 1.7; color: root.iconColor }
+                NextcloudIcon { iconSize: Style.font.display * 1.7; color: root.iconColor; mode: cloud.iconMode }
               }
               trailingControl: Component {
                 Row {

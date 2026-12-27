@@ -1356,13 +1356,20 @@ def main():
   account_path = account.get("accountPath", "")
   authenticated = folder_ready(account)
   folders = cloud_folders() if running else []
-  pause_states = [state for state in map(folder_paused, folders) if state is not None]
+  for folder in folders:
+    folder["paused"] = folder_paused(folder)
+  pause_states = [folder["paused"] for folder in folders if folder["paused"] is not None]
   # With several folders, only call it paused when nothing syncs any more.
   paused = all(pause_states) if pause_states else bool(account.get("paused"))
   # A paused folder counts as offline too, so only look when one should sync.
   connection_lost = authenticated and False in pause_states and connected_folder_count() == 0
-  sync_error = any(folder["status"] == CLOUD_STATUS_ERROR for folder in folders)
+  # The client reports a paused folder as an error over D-Bus.
+  sync_error = any(folder["status"] == CLOUD_STATUS_ERROR and not folder["paused"] for folder in folders)
   syncing = any(folder["status"] == CLOUD_STATUS_SYNCING for folder in folders)
+  # The client's own verdict on the whole folder, which also counts files that
+  # failed or wait although the last sync itself finished.
+  synced = (bool(folders) and authenticated and True not in pause_states and not (sync_error or syncing or connection_lost)
+            and socket_file_statuses([account_path]).get(account_path, "").startswith("OK"))
   # Describe the folder that needs attention most.
   relevant = CLOUD_STATUS_ERROR if sync_error else CLOUD_STATUS_SYNCING
   details = next((folder["details"] for folder in folders if folder["status"] == relevant),
@@ -1380,6 +1387,8 @@ def main():
     status_text = details or "Synchronization error"
   elif paused:
     status_text = "Syncing paused"
+  elif synced:
+    status_text = "Everything is synced"
   else:
     status_text = details or "Nextcloud Desktop is running"
   blocked_for = rate_limited_seconds_left()
@@ -1387,7 +1396,7 @@ def main():
     disk_free = shutil.disk_usage(account_path).free if account_path and Path(account_path).is_dir() else 0
   except OSError:
     disk_free = 0
-  print(json.dumps({"ok": True, "installed": installed, "running": running, "authenticated": authenticated, "syncing": syncing, "syncError": sync_error, "connectionLost": connection_lost, "paused": paused, "pausable": bool(pause_states), "accountConfigured": bool(account.get("serverUrl")), "statusText": status_text, "accountPath": account_path, "serverUrl": account.get("serverUrl", ""), "displayName": account.get("displayName", ""), "authBlocked": blocked_for > 0, "authMessage": RATE_LIMIT_MESSAGE if blocked_for > 0 else "",
+  print(json.dumps({"ok": True, "installed": installed, "running": running, "authenticated": authenticated, "syncing": syncing, "syncError": sync_error, "connectionLost": connection_lost, "synced": synced, "paused": paused, "pausable": bool(pause_states), "accountConfigured": bool(account.get("serverUrl")), "statusText": status_text, "accountPath": account_path, "serverUrl": account.get("serverUrl", ""), "displayName": account.get("displayName", ""), "authBlocked": blocked_for > 0, "authMessage": RATE_LIMIT_MESSAGE if blocked_for > 0 else "",
                     "vfsMode": account.get("vfsMode", "off"), "autoSyncNewMounts": account.get("autoSyncNewMounts", False),
                     "bigFolderLimitMb": account.get("bigFolderLimitMb", 0), "diskFreeBytes": disk_free,
                     "vfsAvailable": xattr_vfs_available(), "dismissedNotices": read_dismissed_notices(),

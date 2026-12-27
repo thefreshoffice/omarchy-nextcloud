@@ -14,6 +14,10 @@ Item {
   property bool syncing: false
   property bool syncError: false
   property bool connectionLost: false
+  property bool synced: false
+  // The state NextcloudIcon draws.
+  readonly property string iconMode: !active ? "" : trouble ? "alert" : paused ? "paused" : syncing ? "syncing"
+    : conflicts.length > 0 ? "alert" : synced ? "synced" : ""
   property int _lostChecks: 0
   property bool authBlocked: false
   // Anything that keeps files from syncing until it is resolved. A client that
@@ -221,6 +225,7 @@ Item {
     pausable = parsed.pausable === true
     syncing = parsed.syncing === true
     syncError = parsed.syncError === true
+    synced = parsed.synced === true
     // The client is briefly offline while it starts or the network changes, so
     // only a second failed check in a row counts.
     _lostChecks = parsed.connectionLost === true ? _lostChecks + 1 : 0
