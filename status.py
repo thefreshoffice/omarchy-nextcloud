@@ -553,7 +553,8 @@ def keyring_passwords(account):
     return []
   server_url = str(account.get("serverUrl", "")).rstrip("/")
   credential_user = str(account.get("credentialUser", ""))
-  if not server_url or not credential_user:
+  # Leave the keyring alone when the credential could not be used anyway.
+  if not credential_user or not secure_server(server_url):
     return []
   code, tree = command_output(["busctl", "--user", "tree", "org.freedesktop.secrets", "--list"])
   if code != 0:
@@ -625,6 +626,20 @@ def safe_activity_link(value, server_url):
   return result if len(result) <= 2048 else ""
 
 
+INSECURE_MESSAGE = "Nextcloud server data needs an https:// address, so the password isn't sent unencrypted"
+
+
+def secure_server(url):
+  """True when a credential may be sent there: HTTPS, or a server on this device."""
+  try:
+    server = urllib.parse.urlsplit(str(url))
+    if server.username or server.password or not server.hostname:
+      return False
+    return server.scheme == "https" or (server.scheme == "http" and server.hostname in ("127.0.0.1", "::1"))
+  except ValueError:
+    return False
+
+
 class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
   def redirect_request(self, request, fp, code, message, headers, new_url):
     return None
@@ -632,6 +647,8 @@ class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 def ocs_json(account, endpoint, passwords, label, method="GET"):
   user = str(account.get("credentialUser", ""))
+  if not secure_server(endpoint):
+    return None, INSECURE_MESSAGE
   if not passwords:
     return None, "Could not unlock the Nextcloud account credential"
   cooldown = rate_limited_seconds_left()
@@ -808,7 +825,7 @@ def fetch_mount_types(account, passwords):
   """
   server_url = str(account.get("serverUrl", "")).rstrip("/")
   user = str(account.get("credentialUser", ""))
-  if not server_url or not user or not passwords:
+  if not server_url or not user or not passwords or not secure_server(server_url):
     return {}
   if rate_limited_seconds_left() > 0:
     return {}
@@ -1040,6 +1057,8 @@ def socket_file_statuses(paths):
       if not chunk:
         break
       buffer += chunk
+      if len(buffer) > MAX_STATE_BYTES:
+        break
       while b"\n" in buffer:
         line, buffer = buffer.split(b"\n", 1)
         parts = line.decode("utf-8", "replace").split(":", 2)

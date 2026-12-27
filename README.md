@@ -159,10 +159,14 @@ least privilege locally: it selects only the configured account's keyring
 entry, requests server data only when the panel is opened, on its Notifications
 tab, when the Activities tab is opened, or on a manual refresh, caches
 successful results for five minutes,
-refuses redirects, limits responses to 1 MiB of JSON, and retains only the
-fields displayed by the panel. The endpoints used are fixed: `GET` on the
-Activity API v2 and Notifications API v2 plus `GET` on `cloud/user` for the
-quota, and `DELETE` on a single Notifications API v2 id or on the whole
+refuses redirects, limits responses to 1 MiB, and retains only the
+fields displayed by the panel. The credential is only sent over HTTPS, or to a
+server on this device (`127.0.0.1` or `::1`). With a plain `http://` server the
+file and sync features still work, but Notifications, Activities and server
+storage stay empty. The endpoints used are fixed: `GET` on the
+Activity API v2 and Notifications API v2, `GET` on `cloud/user` for the
+quota, `PROPFIND` on the account's top-level WebDAV folder for mount types and
+sizes, and `DELETE` on a single Notifications API v2 id or on the whole
 notification list — the only writes, sent exclusively when the user dismisses
 that notification or all of them. Activity and
 notification links are limited to HTTP(S) URLs on the configured Nextcloud

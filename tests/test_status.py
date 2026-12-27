@@ -232,6 +232,28 @@ class DismissTest(unittest.TestCase):
     request.assert_not_called()
 
 
+class CredentialTest(HomeTest):
+  def test_only_https_or_this_device(self):
+    for url, allowed in (("https://c", True), ("https://c:8443/nc", True), ("http://127.0.0.1:8080", True), ("http://[::1]/", True),
+                         ("http://c", False), ("http://192.168.1.2", False), ("http://127.0.0.1.evil.example", False),
+                         ("http://localhost.evil.example", False), ("https://me:pw@c", False), ("ftp://c", False), ("https://", False), ("", False)):
+      with self.subTest(url=url):
+        self.assertEqual(status.secure_server(url), allowed)
+
+  def test_nothing_is_sent_or_unlocked_for_plain_http(self):
+    account = {"serverUrl": "http://c", "credentialUser": "me"}
+    passwords = [("key", "secret")]
+    with mock.patch.object(status.urllib.request, "build_opener") as opener, mock.patch.object(status, "command_output") as command:
+      self.assertEqual(status.keyring_passwords(account), [])
+      self.assertEqual(status.fetch_server_notifications(account, 5, passwords), ([], status.INSECURE_MESSAGE))
+      self.assertEqual(status.fetch_server_activity(account, 5, []), ([], status.INSECURE_MESSAGE))
+      self.assertEqual(status.dismiss_all_server_notifications(account, passwords), status.INSECURE_MESSAGE)
+      self.assertEqual(status.fetch_mount_types(account, passwords), {})
+      self.assertIsNone(status.fetch_server_quota(account, passwords))
+    opener.assert_not_called()
+    command.assert_not_called()
+
+
 class FolioTest(HomeTest):
   def setUp(self):
     super().setUp()
