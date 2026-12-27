@@ -30,7 +30,7 @@ Panel {
   property bool advancedOpen: false
   property int headerIndex: 1
   property int settingIndex: 0
-  property string activityView: "recent"
+  property string activityView: "notifications"
   readonly property bool pauseAvailable: cloud.running && cloud.pausable
   // The focusable rows of the Advanced page, in the order they are drawn.
   readonly property var settingKeys: {
@@ -56,7 +56,7 @@ Panel {
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property color iconColor: cloud.active ? foreground : dim
   readonly property string toggleHint: cloud.active ? "Stop Nextcloud client" : "Start Nextcloud client"
-  readonly property var viewOrder: ["recent", "activities", "notifications"]
+  readonly property var viewOrder: ["notifications", "activities", "recent"]
   readonly property var visibleConflicts: cloud.conflicts.slice(0, 3)
   readonly property double quotaCapacityBytes: {
     if (!cloud.quotaKnown) return 0
@@ -77,6 +77,8 @@ Panel {
     root.controller.show()
     cloud.refresh()
     cloud.refreshQuota(false)
+    // The storage lines above the tabs come from the file scan.
+    cloud.refreshFiles(false, false)
     refreshView(root.activityView)
   }
 
@@ -426,10 +428,10 @@ Panel {
   Connections {
     target: cloud
     function onAuthenticatedChanged() {
-      if (cloud.authenticated && root.opened && root.activityView === "recent") cloud.refreshFiles(false, false)
+      if (cloud.authenticated && root.opened) cloud.refreshFiles(false, false)
     }
     function onRunningChanged() {
-      if (cloud.running && root.opened && root.activityView === "activities") cloud.refreshActivities(false)
+      if (cloud.running && root.opened && root.activityView !== "recent") root.refreshView(root.activityView)
       if (root.cursorActive) root.ensureCursor()
     }
     function onFilesChanged() {
@@ -801,17 +803,16 @@ Panel {
 
             Button {
               width: activitySwitch.cellWidth
-              text: "Recent changes"
-              selected: root.activityView === "recent"
+              text: "Notifications"
+              selected: root.activityView === "notifications"
               bordered: true
               foreground: root.foreground
               fontFamily: root.fontFamily
               fontSize: Style.font.bodySmall
               verticalPadding: Style.spacing.controlPaddingY
               onClicked: {
-                root.activityView = "recent"
-                cloud.refreshFiles(false, false)
-                panelFlick.contentY = 0
+                root.activityView = "notifications"
+                cloud.refreshNotifications(false)
               }
             }
 
@@ -832,16 +833,17 @@ Panel {
 
             Button {
               width: activitySwitch.cellWidth
-              text: "Notifications"
-              selected: root.activityView === "notifications"
+              text: "Recent changes"
+              selected: root.activityView === "recent"
               bordered: true
               foreground: root.foreground
               fontFamily: root.fontFamily
               fontSize: Style.font.bodySmall
               verticalPadding: Style.spacing.controlPaddingY
               onClicked: {
-                root.activityView = "notifications"
-                cloud.refreshNotifications(false)
+                root.activityView = "recent"
+                cloud.refreshFiles(false, false)
+                panelFlick.contentY = 0
               }
             }
           }

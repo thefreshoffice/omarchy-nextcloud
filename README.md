@@ -5,7 +5,7 @@ sync status, recent local activity, server activities and notifications,
 storage use and server quota, sync-conflict alerts, pause/resume control,
 and shortcuts for the local folder, settings, and the configured server.
 
-![The Nextcloud panel with recent changes and notifications, showing example data](preview.png)
+![The Nextcloud panel with notifications and recent changes, showing example data](preview.png)
 
 ## Requirements
 
@@ -47,20 +47,20 @@ state; existing client accounts are picked up as-is.
 - Activity notifications can be disabled in the widget settings.
 - The client keeps its own tray icon. To see only this widget, click the arrow
   in the Omarchy tray and choose **Hide** next to Nextcloud.
-- **Recent changes** shows recently modified local files inside the widget.
-  Files currently being synchronized spin an accent sync icon (queried from
-  the client's local socket, refreshed every few seconds while the panel is
-  open); files whose sync failed show an urgent warning icon.
-- **Activities** displays the authenticated Nextcloud server activity feed
-  directly in the widget. The existing desktop-client credential is read from
-  the system keyring only when this tab needs fresh data and is never stored by
-  this plugin. Periodic local-status polling does not access the keyring.
-- **Notifications** lists the server's pending notification-bell items and can
-  dismiss them on the server — unlike closing the client's popup, a dismissed
+- **Notifications**, the tab the panel opens on, lists the server's pending
+  notification-bell items and can dismiss them on the server — unlike closing the client's popup, a dismissed
   notification stays gone after the client reconnects. With the cursor on a
   notification, `x` dismisses it. **Dismiss all** above the list, or
   `Shift+D`, clears every pending notification on the server at once, including
   any not shown here.
+- **Activities** displays the authenticated Nextcloud server activity feed
+  directly in the widget. The existing desktop-client credential is read from
+  the system keyring only when this tab needs fresh data and is never stored by
+  this plugin. Periodic local-status polling does not access the keyring.
+- **Recent changes** shows recently modified local files inside the widget.
+  Files currently being synchronized spin an accent sync icon (queried from
+  the client's local socket, refreshed every few seconds while the panel is
+  open); files whose sync failed show an urgent warning icon.
 - **Pause/Resume**: the small pause button beside the client toggle in the
   panel header pauses or resumes every sync folder via the client's
   CloudProviders D-Bus action. It appears once the client has a sync folder;
@@ -115,7 +115,7 @@ state; existing client accounts are picked up as-is.
   Activities or Notifications tab has loaded. Capped accounts use the server
   quota; unlimited accounts use the server's reported free space, or the
   "Storage meter capacity" widget setting when the server reports neither.
-- Local-file scanning runs when Recent changes needs fresh data and at most once
+- Local-file scanning runs when the panel needs fresh data and at most once
   every five minutes for notifications; the 30-second status poll does not scan
   the synchronized folder.
 
@@ -146,8 +146,9 @@ touched.
 Nextcloud app passwords are independently revocable, but Nextcloud does not
 currently offer endpoint-level scopes for them. The plugin therefore enforces
 least privilege locally: it selects only the configured account's keyring
-entry, requests server data only when the Activities or Notifications tab is
-opened or manually refreshed, caches successful results for five minutes,
+entry, requests server data only when the panel is opened, on its Notifications
+tab, when the Activities tab is opened, or on a manual refresh, caches
+successful results for five minutes,
 refuses redirects, limits responses to 1 MiB of JSON, and retains only the
 fields displayed by the panel. The endpoints used are fixed: `GET` on the
 Activity API v2 and Notifications API v2 plus `GET` on `cloud/user` for the
