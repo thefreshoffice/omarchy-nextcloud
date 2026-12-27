@@ -61,21 +61,23 @@ BarWidget {
     anchors.fill: parent
     bar: root.bar
     tooltipText: root.service ? Model.plain(root.service.statusText) : "Checking Nextcloud…"
-    iconComponent: Component {
-      Item {
-        NextcloudIcon {
-          anchors.centerIn: parent
-          iconSize: Style.space(20)
-          color: root.iconColor
-          mode: root.iconMode
-          opacity: root.active ? 1.0 : 0.6
-        }
-      }
-    }
+    // Only reserves the slot: the mark itself is drawn below.
+    iconComponent: Component { Item {} }
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton && root.service) root.service.refresh()
       else if (buttonCode === Qt.MiddleButton && root.service) root.service.openFolder()
       else root.toggle()
     }
+  }
+
+  // BarIconButton fits its icon into a square, which leaves a mark this wide
+  // half as tall as its neighbours. Drawn here, it can use the slot's margins.
+  NextcloudIcon {
+    anchors.centerIn: button
+    iconSize: Math.min(Style.bar.iconSize * 1.5, Style.bar.iconSlot * 0.75)
+    color: root.iconColor
+    mode: root.iconMode
+    opacity: root.active ? 1.0 : 0.6
+    scale: button.pressScale
   }
 }
