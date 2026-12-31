@@ -37,7 +37,7 @@ state; existing client accounts are picked up as-is.
 
 ## Usage
 
-![The panel on Notifications and on Recent changes, showing example data](panel.png)
+![The panel on Notifications, on Recent changes and on the Advanced page, showing example data](panel.png)
 
 - Left click opens the details panel.
 - Middle click opens the local Nextcloud folder.
@@ -134,7 +134,11 @@ state; existing client accounts are picked up as-is.
 
 When the Folio file manager is installed, the widget adds a Folio plugin to
 `~/.local/share/folio/plugins/nextcloud/` and keeps it up to date. Press F5 in
-an open Folio window to load it. It gives you:
+an open Folio window to load it.
+
+![The Nextcloud submenu in Folio's right-click menu, on example files](folio-menu.png)
+
+It gives you:
 
 - A **Nextcloud** submenu when you right-click files or folders in a sync
   folder: download and open, open in the browser, share options, copy internal
