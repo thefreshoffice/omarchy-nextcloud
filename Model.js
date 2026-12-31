@@ -75,8 +75,32 @@ function fileMeta(file) {
   return parts.join(" · ")
 }
 
+// The settings of a widget on the bar, or null when it is not there.
+function barEntry(layout, id) {
+  for (var section in layout || {}) {
+    var entries = layout[section]
+    if (!Array.isArray(entries)) continue
+    for (var i = 0; i < entries.length; i++) {
+      if (entries[i] === id) return { id: id }
+      if (entries[i] && entries[i].id === id) return entries[i]
+    }
+  }
+  return null
+}
+
+function stringList(value) {
+  return Array.isArray(value) ? value.filter(function(item) { return typeof item === "string" }) : []
+}
+
+// The list with one item added or taken out, everything else untouched.
+function withItem(list, item, present) {
+  var next = stringList(list).filter(function(other) { return other !== item })
+  if (present) next.push(item)
+  return next
+}
+
 function filePath(url) {
   return decodeURIComponent(String(url || "").replace(/^file:\/\//, ""))
 }
 
-if (typeof module !== "undefined") module.exports = { parseStatus: parseStatus, defaultStatus: defaultStatus, fileGlyph: fileGlyph, formatBytes: formatBytes, relativeTime: relativeTime, fileMeta: fileMeta, plain: plain, filePath: filePath }
+if (typeof module !== "undefined") module.exports = { parseStatus: parseStatus, defaultStatus: defaultStatus, fileGlyph: fileGlyph, formatBytes: formatBytes, relativeTime: relativeTime, fileMeta: fileMeta, plain: plain, filePath: filePath, barEntry: barEntry, stringList: stringList, withItem: withItem }

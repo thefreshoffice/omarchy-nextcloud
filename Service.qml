@@ -70,6 +70,8 @@ Item {
   property string activityError: ""
   property string actionStatus: ""
   property string lastError: ""
+  // What the client calls its own icon in the system tray.
+  readonly property string trayId: "Nextcloud"
   readonly property string helperPath: Model.filePath(Qt.resolvedUrl("status.py"))
   readonly property bool active: _desired === -1 ? running : _desired === 1
   readonly property bool busy: statusProcess.running || activityProcess.running || notificationProcess.running || fileProcess.running || controlProcess.running || opProcess.running || quotaProcess.running
@@ -169,6 +171,15 @@ Item {
     if (opProcess.running || helperPath === "") return
     opProcess.onDone = function() { refresh() }
     opProcess.start(["/usr/bin/python3", "-I", helperPath, "--set", String(name), String(value)])
+  }
+
+  // The tray's hidden list belongs to Omarchy, so its own command changes it.
+  // Every other icon in the list stays as it is.
+  function setTrayIconHidden(hiddenIds, hide) {
+    if (opProcess.running) return
+    var next = Model.withItem(hiddenIds, trayId, hide)
+    opProcess.onDone = null
+    opProcess.start(["/usr/bin/omarchy", "bar", "set", "omarchy.tray", "hidden", JSON.stringify(next), "--json"])
   }
 
   function setVirtualFiles(enabled) {

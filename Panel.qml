@@ -32,6 +32,10 @@ Panel {
   property int settingIndex: 0
   property string activityView: "notifications"
   readonly property bool pauseAvailable: cloud.running && cloud.pausable
+  // Omarchy's tray widget as configured on the bar, or null when there is none.
+  readonly property var trayEntry: Model.barEntry(bar ? bar.layoutConfig : null, "omarchy.tray")
+  readonly property var hiddenTrayIds: Model.stringList(trayEntry ? trayEntry.hidden : null)
+  readonly property bool trayIconHidden: hiddenTrayIds.indexOf(cloud.trayId) !== -1
   // The focusable rows of the Advanced page, in the order they are drawn.
   readonly property var settingKeys: {
     var keys = []
@@ -42,6 +46,7 @@ Panel {
     keys.push("moveToTrash")
     keys.push("promptDeleteAllFiles")
     keys.push("optionalServerNotifications")
+    if (trayEntry) keys.push("trayIcon")
     keys.push("openSettings")
     return keys
   }
@@ -201,6 +206,7 @@ Panel {
     else if (key === "moveToTrash") toggleSetting("moveToTrash", false)
     else if (key === "promptDeleteAllFiles") toggleSetting("promptDeleteAllFiles", true)
     else if (key === "optionalServerNotifications") toggleSetting("optionalServerNotifications", true)
+    else if (key === "trayIcon") cloud.setTrayIconHidden(hiddenTrayIds, !trayIconHidden)
     else if (key === "openSettings") { cloud.openSettings(); root.close() }
   }
 
@@ -963,6 +969,15 @@ Panel {
                 checked: cloud.clientSetting("optionalServerNotifications", true)
                 hint: "Show notifications the Nextcloud server sends to this device."
                 onToggled: cloud.setClientSetting("optionalServerNotifications", !cloud.clientSetting("optionalServerNotifications", true) ? "true" : "false")
+              }
+
+              SettingRow {
+                visible: root.trayEntry !== null
+                label: "Hide the client's tray icon"
+                focusKey: "trayIcon"
+                checked: root.trayIconHidden
+                hint: "This widget already shows its status. The client keeps running."
+                onToggled: cloud.setTrayIconHidden(root.hiddenTrayIds, !root.trayIconHidden)
               }
 
               Button {

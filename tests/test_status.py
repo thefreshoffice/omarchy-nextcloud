@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -383,6 +384,36 @@ class FolioMenuTest(unittest.TestCase):
         code, reply, sent = self.run_menu(target, paths, offered)
         self.assertEqual((code, sent), (1, []))
         self.assertIn("error", reply)
+
+
+class TrayIconTest(unittest.TestCase):
+  """The list handed to Omarchy's tray must keep every icon that is not ours."""
+
+  def model(self, expression):
+    node = shutil.which("node")
+    if not node:
+      self.skipTest("node is not installed")
+    model = Path(__file__).resolve().parent.parent / "Model.js"
+    script = f"const m = require(process.argv[1]); console.log(JSON.stringify({expression}))"
+    result = subprocess.run([node, "-e", script, str(model)], capture_output=True, text=True, timeout=20, check=True)
+    return json.loads(result.stdout)
+
+  def test_hiding_and_showing_keeps_the_other_icons(self):
+    self.assertEqual(self.model('m.withItem(["a", "b"], "Nextcloud", true)'), ["a", "b", "Nextcloud"])
+    self.assertEqual(self.model('m.withItem(["a", "Nextcloud", "b"], "Nextcloud", false)'), ["a", "b"])
+
+  def test_hiding_twice_adds_one_entry(self):
+    self.assertEqual(self.model('m.withItem(["Nextcloud"], "Nextcloud", true)'), ["Nextcloud"])
+
+  def test_a_missing_list_counts_as_empty(self):
+    self.assertEqual(self.model('m.withItem(m.stringList(undefined), "Nextcloud", true)'), ["Nextcloud"])
+
+  def test_finds_the_tray_in_any_section(self):
+    layout = '{left: ["x"], right: [{id: "omarchy.tray", hidden: ["a"]}]}'
+    self.assertEqual(self.model(f'm.barEntry({layout}, "omarchy.tray")'), {"id": "omarchy.tray", "hidden": ["a"]})
+    self.assertEqual(self.model('m.barEntry({tray: ["omarchy.tray"]}, "omarchy.tray")'), {"id": "omarchy.tray"})
+    self.assertIsNone(self.model('m.barEntry({left: ["x"], right: null}, "omarchy.tray")'))
+    self.assertIsNone(self.model('m.barEntry(null, "omarchy.tray")'))
 
 
 if __name__ == "__main__":

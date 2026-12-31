@@ -47,8 +47,10 @@ state; existing client accounts are picked up as-is.
 - Right click refreshes status.
 - The panel toggle starts or stops Nextcloud Desktop.
 - Activity notifications can be disabled in the widget settings.
-- The client keeps its own tray icon. To see only this widget, click the arrow
-  in the Omarchy tray and choose **Hide** next to Nextcloud.
+- The client keeps its own tray icon. To see only this widget, turn on **Hide the
+  client's tray icon** under Advanced. That adds Nextcloud to the hidden icons of
+  Omarchy's own tray in `~/.config/omarchy/shell.json` and leaves the others
+  alone. Nothing is hidden until you do, and the client keeps running.
 - **Notifications**, the tab the panel opens on, lists the server's pending
   notification-bell items and can dismiss them on the server — unlike closing the client's popup, a dismissed
   notification stays gone after the client reconnects. With the cursor on a
@@ -218,6 +220,9 @@ python3 -m unittest discover tests
 
 Turn off **Nextcloud menu in Folio** in the widget settings first, or delete
 `~/.local/share/folio/plugins/nextcloud/` afterwards.
+
+If you hid the client's tray icon, turn that off under Advanced first as well.
+Afterwards, the arrow in the Omarchy tray can still show it again.
 
 ```sh
 omarchy plugin remove io.github.thefreshoffice.nextcloud
