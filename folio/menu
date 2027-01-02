@@ -38,12 +38,30 @@ SEPARATOR = "\x1e"
 MAX_REPLY = 1024 * 1024
 # Marks an online-only file.
 PLACEHOLDER_ATTRIBUTE = "user.nextcloud.hydrate_exec"
+
+
+def seconds(name, limit):
+  """A time limit. The environment can shorten it, which the tests do, never extend it."""
+  try:
+    value = float(os.environ.get(name, ""))
+  except ValueError:
+    return limit
+  return value if 0 < value < limit else limit
+
+
 # How long the client may leave a requested file alone before we give up.
-IDLE_LIMIT = float(os.environ.get("NEXTCLOUD_MENU_IDLE_LIMIT", "30"))
+IDLE_LIMIT = seconds("NEXTCLOUD_MENU_IDLE_LIMIT", 30)
+# How long to wait for a download in all, however busy the client says it is.
+# Folio makes a second click on the entry wait for as long as this runs.
+TOTAL_LIMIT = seconds("NEXTCLOUD_MENU_TOTAL_LIMIT", 600)
 
 
 class Failure(Exception):
   pass
+
+
+class Slow(Failure):
+  """The client is there, but its answer did not come in time."""
 
 
 class Client:
@@ -53,7 +71,14 @@ class Client:
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     self.socket.settimeout(timeout)
-    self.socket.connect(os.path.join(runtime, "Nextcloud", "socket"))
+    try:
+      self.socket.connect(os.path.join(runtime, "Nextcloud", "socket"))
+    except BaseException:
+      self.socket.close()
+      raise
+
+  def close(self):
+    self.socket.close()
 
   def send(self, command, argument=""):
     self.socket.sendall(os.fsencode(f"{command}:{argument}\n"))
@@ -66,9 +91,12 @@ class Client:
         yield os.fsdecode(line)
       left = self.deadline - time.monotonic()
       if left <= 0:
-        raise Failure("Nextcloud took too long to answer.")
+        raise Slow("Nextcloud took too long to answer.")
       self.socket.settimeout(left)
-      chunk = self.socket.recv(65536)
+      try:
+        chunk = self.socket.recv(65536)
+      except TimeoutError:
+        raise Slow("Nextcloud took too long to answer.") from None
       received += len(chunk)
       if not chunk or received > MAX_REPLY:
         raise Failure("Nextcloud closed the connection.")
@@ -108,6 +136,19 @@ def clean(paths):
   return paths
 
 
+def file_status(path, timeout):
+  try:
+    client = Client(timeout)
+    try:
+      return client.status(path)
+    finally:
+      client.close()
+  except (TimeoutError, BlockingIOError):
+    # It is there, but busy: it did not get to the question in time, or it has
+    # a queue of them already. One that is gone refuses the connection.
+    raise Slow("Nextcloud took too long to answer.") from None
+
+
 def online_only(path):
   try:
     return PLACEHOLDER_ATTRIBUTE in os.listxattr(path)
@@ -122,21 +163,33 @@ def download(path):
   it on the device, as Always Keep on This Device does. The client replaces the
   placeholder in one go, so a file without the mark is complete.
   """
+  started = time.monotonic()
   client = Client(10)
-  if not client.menu(path).get("MAKE_AVAILABLE_LOCALLY", (False,))[0]:
-    raise Failure("Nextcloud doesn't offer to download this file.")
-  client.send("MAKE_AVAILABLE_LOCALLY", path)
-  client.settle()
+  try:
+    if not client.menu(path).get("MAKE_AVAILABLE_LOCALLY", (False,))[0]:
+      raise Failure("Nextcloud doesn't offer to download this file.")
+    client.send("MAKE_AVAILABLE_LOCALLY", path)
+    client.settle()
+  finally:
+    client.close()
   active = asked = time.monotonic()
   while online_only(path):
     now = time.monotonic()
+    left = started + TOTAL_LIMIT - now
+    if left <= 0:
+      # The client carries on by itself; only the waiting ends here.
+      raise Failure("Nextcloud is still downloading the file. Open it once it is here.")
     if now - asked >= 1:
       asked = now
-      if Client(5).status(path) in ("SYNC", "NEW"):
+      try:
+        state = file_status(path, min(5, left))
+      except Slow:
+        state = None  # No answer is no progress either. The two limits decide.
+      if state in ("SYNC", "NEW"):
         active = now
     if now - active > IDLE_LIMIT:
       raise Failure("Nextcloud hasn't downloaded the file yet. Check that it is connected.")
-    time.sleep(0.2)
+    time.sleep(min(0.2, left))
 
 
 def download_and_open(paths):

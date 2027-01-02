@@ -87,8 +87,20 @@ state; existing client accounts are picked up as-is.
   while the page is open, or press `a`. The page is fully keyboard driven: the
   cursor walks the rows, Enter or Space flips a switch, and left and right step
   the large-folder limit. Settings are written straight into the
-  client's configuration, which merges external changes, so they survive the
-  client writing its own settings; entries read only at start-up (like
+  client's configuration, `~/.config/Nextcloud/nextcloud.cfg`, without undoing
+  what the client saves there. While it writes, the widget holds the client's
+  own settings lock (`nextcloud.cfg.lock`, taken and removed the way the
+  client does it), so the client waits instead of saving in between, and it
+  notices the changed file before its own next save. Right before the widget
+  replaces the file it reads it once more, and replaces it only if that still
+  is the same file with the same contents. If it is not, the change is made
+  again on the new contents, and after three tries the panel says so and
+  leaves the file alone. That last look is for programs that write the file
+  without taking the lock; what such a program writes in the instant after it
+  can still be replaced. A lock that is in use is waited for, three seconds at
+  most, and never removed. One left behind by a program that no longer runs is
+  cleared away, by the rule the client itself uses and only with the file
+  system's proof that nobody holds it. Entries read only at start-up (like
   on-demand files) restart the client to apply.
 - **On-demand files** can be switched on and off from Advanced when the client
   ships the `xattr` virtual-files plugin. On-demand keeps new files on the
@@ -152,6 +164,12 @@ client offers them for that selection. Folio menus are fixed, so an entry that
 does not apply says so in the status bar. Only the last two entries take several
 items, and a selection that mixes files and folders shows no menu. *Leave this
 share* is left out, because Folio cannot ask for confirmation first.
+
+*Download and Open* waits for the client to fetch the file, and not forever: it
+gives up when the client leaves the file alone for 30 seconds, and after ten
+minutes in any case, however busy the client says it is. Folio's status bar
+then says which of the two it was. The client keeps downloading by itself, so
+a large file can be opened as usual once it has arrived.
 
 Turn off **Nextcloud menu in Folio** in the widget settings to remove it. A
 Folio plugin named `nextcloud` that did not come from this widget is never
