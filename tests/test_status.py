@@ -1,6 +1,10 @@
+import fcntl
+import importlib.machinery
+import importlib.util
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -77,6 +81,371 @@ class AccountTest(HomeTest):
     with mock.patch.object(status, "client_running", return_value=False):
       self.assertEqual(status.set_virtual_files(False), (True, ""))
     self.assertIn("2\\FoldersWithPlaceholders\\1\\virtualFilesMode=off", self.config.read_text())
+
+
+class ConfigChangeTest(HomeTest):
+  """The client and the helper both rewrite nextcloud.cfg. Neither may lose the other's change."""
+
+  def setUp(self):
+    super().setUp()
+    self.write("0\\url=https://c", "moveToTrash=false")
+    self.lock = self.config.parent / "nextcloud.cfg.lock"
+
+  def leftovers(self):
+    return sorted(set(os.listdir(self.config.parent)) - {"nextcloud.cfg"})
+
+  def test_a_change_made_meanwhile_is_kept(self):
+    def in_place(text):
+      self.config.write_text(text)
+
+    def as_new_file(text):
+      fresh = self.config.with_suffix(".new")
+      fresh.write_text(text)
+      fresh.replace(self.config)
+
+    for save in (in_place, as_new_file):
+      with self.subTest(save=save.__name__):
+        self.write("0\\url=https://c", "moveToTrash=false")
+        seen = []
+
+        def change(text):
+          seen.append(text)
+          if len(seen) == 1:
+            # Someone else saves an account after the helper has read the file.
+            save(text.replace("0\\url=https://c", "0\\url=https://c\n1\\url=https://d"))
+          return text.replace("moveToTrash=false", "moveToTrash=true")
+
+        status.update_config(change)
+        self.assertEqual(self.config.read_text(), "[General]\nmoveToTrash=true\n[Accounts]\n0\\url=https://c\n1\\url=https://d\nversion=13\n")
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(self.leftovers(), [])
+
+  def test_the_same_text_in_another_file_is_not_the_file_that_was_read(self):
+    seen = []
+
+    def change(text):
+      seen.append(text)
+      if len(seen) == 1:
+        fresh = self.config.with_suffix(".new")
+        fresh.write_text(text)
+        fresh.replace(self.config)
+      return text + "x=1\n"
+
+    status.update_config(change)
+    self.assertEqual(len(seen), 2)
+    self.assertTrue(self.config.read_text().endswith("x=1\n"))
+
+  def test_gives_up_on_a_file_that_keeps_changing(self):
+    seen = []
+
+    def change(text):
+      seen.append(text)
+      self.config.write_text(text + f"other={len(seen)}\n")
+      return text.replace("moveToTrash=false", "moveToTrash=true")
+
+    with self.assertRaises(status.ConfigError):
+      status.update_config(change)
+    self.assertEqual(len(seen), status.CONFIG_ATTEMPTS)
+    # What the other one wrote last is what stays.
+    self.assertIn(f"other={status.CONFIG_ATTEMPTS}\n", self.config.read_text())
+    self.assertIn("moveToTrash=false", self.config.read_text())
+    self.assertEqual(self.leftovers(), [])
+
+  def test_nothing_is_written_when_nothing_changes(self):
+    before = self.config.stat()
+    self.assertEqual(status.set_client_setting("moveToTrash", "false"), (True, ""))
+    self.assertEqual((self.config.stat().st_ino, self.config.stat().st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+
+  def test_holds_the_lock_where_the_client_looks_for_it(self):
+    real = self.home / "dotfiles.cfg"
+    self.config.rename(real)
+    self.config.symlink_to(real)
+    seen = []
+
+    def change(text):
+      seen.append(self.lock.read_text().split("\n"))
+      return text + "x=1\n"
+
+    status.update_config(change)
+    self.assertEqual(seen[0][0], str(os.getpid()))
+    self.assertEqual(seen[0][2], os.uname().nodename)
+    self.assertTrue(real.read_text().endswith("x=1\n"))
+    self.assertEqual(self.leftovers(), [])
+    self.assertEqual(sorted(os.listdir(self.home)), [".config", "Cloud, files", "dotfiles.cfg"])
+
+  def hold_lock(self):
+    """Take the lock the way Qt does for the client: create it, then flock it."""
+    descriptor = os.open(self.lock, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o644)
+    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.write(descriptor, b"1\nnextcloud\nhost\n\n\n")
+    return descriptor
+
+  def test_waits_while_the_client_saves(self):
+    descriptor = self.hold_lock()
+    result = []
+    thread = threading.Thread(target=lambda: result.append(status.set_client_setting("moveToTrash", "true")))
+    with mock.patch.object(status, "try_config_lock", wraps=status.try_config_lock) as attempt:
+      thread.start()
+      deadline = time.monotonic() + 2.5
+      while attempt.call_count < 3 and time.monotonic() < deadline:
+        time.sleep(0.01)
+      self.assertIn("moveToTrash=false", self.config.read_text())
+      self.assertTrue(thread.is_alive())
+      os.unlink(self.lock)
+      os.close(descriptor)
+      thread.join(5)
+    self.assertEqual(result, [(True, "")])
+    self.assertIn("moveToTrash=true", self.config.read_text())
+    self.assertEqual(self.leftovers(), [])
+    # Waiting is all it does meanwhile: nothing of its own appears next to a lock that is in use.
+    self.assertGreaterEqual(attempt.call_count, 3)
+    self.assertEqual({call.args[0] for call in attempt.call_args_list}, {"nextcloud.cfg.lock"})
+
+  def test_never_removes_a_lock_it_did_not_get(self):
+    descriptor = self.hold_lock()
+    self.addCleanup(os.close, descriptor)
+    with mock.patch.object(status, "CONFIG_LOCK_SECONDS", 0.2):
+      ok, message = status.set_client_setting("moveToTrash", "true")
+    self.assertFalse(ok)
+    self.assertIn("locked right now", message)
+    self.assertIn("moveToTrash=false", self.config.read_text())
+    self.assertEqual(os.fstat(descriptor).st_ino, self.lock.stat().st_ino)
+    # Nor one that is only a planted link.
+    self.lock.unlink()
+    victim = self.home / "victim"
+    victim.write_text("keep")
+    self.lock.symlink_to(victim)
+    with mock.patch.object(status, "CONFIG_LOCK_SECONDS", 0.2):
+      self.assertFalse(status.set_client_setting("moveToTrash", "true")[0])
+    self.assertTrue(self.lock.is_symlink())
+    self.assertEqual(victim.read_text(), "keep")
+
+  def test_a_lock_qt_cleared_away_is_not_ours(self):
+    # Qt may remove a lock it takes for a leftover right after it was created.
+    real_flock = fcntl.flock
+
+    def flock(descriptor, operation):
+      os.unlink(self.lock)
+      return real_flock(descriptor, operation)
+
+    with status.open_directory(self.config.parent) as directory:
+      with mock.patch.object(status.fcntl, "flock", flock):
+        self.assertIsNone(status.try_config_lock(self.lock.name, directory, b"x"))
+      self.assertEqual(self.leftovers(), [])
+      descriptor = status.try_config_lock(self.lock.name, directory, b"x")
+      self.assertIsNotNone(descriptor)
+      self.assertIsNone(status.try_config_lock(self.lock.name, directory, b"x"))
+      status.release_config_lock(descriptor, self.lock.name, directory)
+    self.assertEqual(self.leftovers(), [])
+
+  def test_a_lock_qt_is_clearing_away_is_left_to_it(self):
+    with status.open_directory(self.config.parent) as directory, \
+         mock.patch.object(status.fcntl, "flock", side_effect=BlockingIOError):
+      self.assertIsNone(status.try_config_lock(self.lock.name, directory, b"x"))
+    self.assertTrue(self.lock.exists())
+
+  def test_release_leaves_a_lock_that_is_not_ours(self):
+    with status.open_directory(self.config.parent) as directory:
+      descriptor = status.try_config_lock(self.lock.name, directory, b"x")
+      self.lock.unlink()
+      other = self.hold_lock()
+      self.addCleanup(os.close, other)
+      status.release_config_lock(descriptor, self.lock.name, directory)
+    self.assertEqual(os.fstat(other).st_ino, self.lock.stat().st_ino)
+
+  def gone_process(self):
+    process = subprocess.Popen(["true"])
+    process.wait()
+    return process.pid
+
+  def test_clears_a_lock_whose_owner_is_gone(self):
+    host, boot, gone = os.uname().nodename, status.boot_id(), self.gone_process()
+    for label, text, age in (("process ended", f"{gone}\nnextcloud\n{host}\n\n{boot}\n", 0),
+                             ("process ended, as Qt records it", f"{gone}\nnextcloud\n{host}\n{status.machine_id()}\n{boot}\n", 0),
+                             ("from before a reboot", f"{os.getpid()}\nnextcloud\n{host}\n\n00000000-0000-0000-0000-000000000000\n", 0),
+                             ("older than Qt allows", "", 31)):
+      with self.subTest(label):
+        self.write("0\\url=https://c", "moveToTrash=false")
+        self.lock.write_text(text)
+        os.utime(self.lock, (time.time() - age,) * 2)
+        self.assertEqual(status.set_client_setting("moveToTrash", "true"), (True, ""))
+        self.assertIn("moveToTrash=true", self.config.read_text())
+        self.assertEqual(self.leftovers(), [])
+
+  def test_leaves_a_lock_that_may_still_be_held(self):
+    host, boot, gone = os.uname().nodename, status.boot_id(), self.gone_process()
+    for label, text in (("its process lives", f"{os.getpid()}\nnextcloud\n{host}\n\n{boot}\n"),
+                        ("another host", f"{gone}\nnextcloud\nelsewhere\n\n{boot}\n"),
+                        ("another machine of this name", f"{gone}\nnextcloud\n{host}\n{'f' * 32}\n{boot}\n"),
+                        ("no owner recorded yet", ""),
+                        ("not a process", f"-{gone}\nnextcloud\n{host}\n\n{boot}\n"),
+                        ("nonsense", "9" * 40 + "\n\n" + host + "\n")):
+      with self.subTest(label):
+        self.lock.write_text(text)
+        with mock.patch.object(status, "CONFIG_LOCK_SECONDS", 0.2):
+          self.assertFalse(status.set_client_setting("moveToTrash", "true")[0])
+        self.assertEqual(self.lock.read_text(), text)
+        self.assertIn("moveToTrash=false", self.config.read_text())
+    # Whatever it records and however old it is: a lock someone holds stays.
+    self.lock.unlink()
+    descriptor = self.hold_lock()
+    self.addCleanup(os.close, descriptor)
+    os.ftruncate(descriptor, 0)
+    os.pwrite(descriptor, f"{gone}\nnextcloud\n{host}\n\n{boot}\n".encode(), 0)
+    os.utime(self.lock, (time.time() - 3600,) * 2)
+    with mock.patch.object(status, "CONFIG_LOCK_SECONDS", 0.2):
+      self.assertFalse(status.set_client_setting("moveToTrash", "true")[0])
+    self.assertEqual(os.fstat(descriptor).st_ino, self.lock.stat().st_ino)
+    self.assertIn("moveToTrash=false", self.config.read_text())
+
+  def test_leaves_a_lock_that_someone_else_is_clearing(self):
+    # Qt takes nextcloud.cfg.lock.rmlock for the moment in which it clears a lock away.
+    self.lock.write_text(f"{self.gone_process()}\nnextcloud\n{os.uname().nodename}\n\n{status.boot_id()}\n")
+    guard = self.lock.with_name("nextcloud.cfg.lock.rmlock")
+    guard.write_text("")
+    with mock.patch.object(status, "CONFIG_LOCK_SECONDS", 0.2):
+      self.assertEqual(status.set_client_setting("moveToTrash", "true"),
+                       (False, "The Nextcloud settings are locked right now. Try again in a moment."))
+    self.assertEqual(self.leftovers(), ["nextcloud.cfg.lock", "nextcloud.cfg.lock.rmlock"])
+    guard.unlink()
+    self.assertEqual(status.set_client_setting("moveToTrash", "true"), (True, ""))
+    self.assertEqual(self.leftovers(), [])
+
+  def test_clears_a_leftover_lock_on_the_clearing_too(self):
+    leftover = f"{self.gone_process()}\nnextcloud\n{os.uname().nodename}\n\n{status.boot_id()}\n"
+    for extra in (".rmlock", ".rmlock.rmlock"):
+      with self.subTest(extra):
+        self.write("0\\url=https://c", "moveToTrash=false")
+        self.lock.write_text(leftover)
+        for end in range(len(".rmlock"), len(extra) + 1, len(".rmlock")):
+          self.lock.with_name(self.lock.name + extra[:end]).write_text(leftover)
+        self.assertEqual(status.set_client_setting("moveToTrash", "true"), (True, ""))
+        self.assertEqual(self.leftovers(), [])
+
+  def test_a_lock_taken_while_a_leftover_one_is_cleared_stays(self):
+    self.lock.write_text(f"{self.gone_process()}\nnextcloud\n{os.uname().nodename}\n\n{status.boot_id()}\n")
+    real_flock = fcntl.flock
+
+    def flock(descriptor, operation):
+      # Someone else cleared the leftover lock away and took a new one, just now.
+      os.unlink(self.lock)
+      self.lock.write_text("new")
+      return real_flock(descriptor, operation)
+
+    with status.open_directory(self.config.parent) as directory, mock.patch.object(status.fcntl, "flock", flock):
+      self.assertFalse(status.leftover_lock(self.lock.name, directory, remove=True))
+    self.assertEqual(self.lock.read_text(), "new")
+
+  def test_ending_is_held_back_only_while_the_lock_is_held(self):
+    def held():
+      return set(status.LOCK_SIGNALS) & signal.pthread_sigmask(signal.SIG_BLOCK, ())
+
+    seen = []
+    status.update_config(lambda text: seen.append(held()) or text.replace("moveToTrash=false", "moveToTrash=true"))
+    self.assertEqual(seen, [set(status.LOCK_SIGNALS)])
+    self.assertEqual(held(), set())
+    # Not while it waits for a lock, and not after it gave up on one.
+    descriptor = self.hold_lock()
+    self.addCleanup(os.close, descriptor)
+    waiting, sleep = [], time.sleep
+    with mock.patch.object(status, "CONFIG_LOCK_SECONDS", 0.2), \
+         mock.patch.object(status.time, "sleep", lambda seconds: (waiting.append(held()), sleep(seconds))):
+      self.assertFalse(status.set_client_setting("moveToTrash", "false")[0])
+    self.assertTrue(waiting)
+    self.assertEqual(set().union(*waiting), set())
+    self.assertEqual(held(), set())
+
+  def test_follows_the_link_to_where_it_leads_now(self):
+    first, second = self.home / "first.cfg", self.home / "second.cfg"
+    self.config.rename(first)
+    second.write_text(first.read_text())
+    self.config.symlink_to(first)
+    original = first.read_text()
+    seen = []
+
+    def change(text):
+      seen.append(text)
+      if len(seen) == 1:
+        # The link is pointed elsewhere after the helper has read the file.
+        self.config.unlink()
+        self.config.symlink_to(second)
+      return text.replace("moveToTrash=false", "moveToTrash=true")
+
+    status.update_config(change)
+    self.assertEqual(len(seen), 2)
+    self.assertEqual(first.read_text(), original)
+    self.assertIn("moveToTrash=true", second.read_text())
+    # And when it moves while the helper waits for the lock.
+    descriptor = self.hold_lock()
+    result = []
+    thread = threading.Thread(target=lambda: result.append(status.set_client_setting("moveToTrash", "false")))
+    thread.start()
+    time.sleep(0.3)
+    self.config.unlink()
+    self.config.symlink_to(first)
+    first.write_text(original.replace("moveToTrash=false", "moveToTrash=true"))
+    os.unlink(self.lock)
+    os.close(descriptor)
+    thread.join(5)
+    self.assertEqual(result, [(True, "")])
+    self.assertIn("moveToTrash=false", first.read_text())
+    self.assertIn("moveToTrash=true", second.read_text())
+
+  def test_keeps_clear_of_the_moment_of_the_last_save(self):
+    # Qt only sees a same-length edit if the file's time differs from the one it knows.
+    self.write("0\\url=https://c", "newBigFolderSizeLimit=500")
+    os.utime(self.config)
+    before = self.config.stat()
+    self.assertEqual(status.set_client_setting("newBigFolderSizeLimit", "501"), (True, ""))
+    after = self.config.stat()
+    self.assertEqual(after.st_size, before.st_size)
+    self.assertGreaterEqual(after.st_mtime - before.st_mtime, 0.009)
+
+  def test_virtual_files_switch_keeps_a_change_made_meanwhile(self):
+    key = "0\\Folders\\1\\"
+    self.write(f'0\\url=https://c\n{key}localPath="{self.sync}/"\n{key}virtualFilesMode=off')
+    real_read, real_isdir = status.read_file, os.path.isdir
+    saved, looked = [], []
+
+    def read(path, limit, dir_fd=None):
+      result = real_read(path, limit, dir_fd)
+      if not saved and self.lock.exists():
+        # Someone else saves after the helper has read the file under the lock.
+        saved.append(True)
+        self.config.write_text(result[0].decode().replace("version=13", f"{key}paused=true\nversion=13"))
+      return result
+
+    def isdir(path):
+      looked.append(self.lock.exists())
+      return real_isdir(path)
+
+    with mock.patch.object(status, "client_running", return_value=False), \
+         mock.patch.object(status, "xattr_vfs_available", return_value=True), \
+         mock.patch.object(status, "read_file", read), mock.patch.object(status.os.path, "isdir", isdir):
+      self.assertEqual(status.set_virtual_files(True), (True, ""))
+    self.assertEqual(saved, [True])
+    self.assertIn(f"{key}virtualFilesMode=xattr", self.config.read_text())
+    self.assertIn(f"{key}paused=true", self.config.read_text())
+    # The sync folders, which may be on a network mount, are not looked at while the client is kept waiting.
+    self.assertTrue(looked)
+    self.assertFalse(any(looked))
+
+  def test_ending_the_helper_waits_until_the_lock_is_released(self):
+    code = ("import sys, time; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); import status\n"
+            "def change(text):\n  print('locked', flush=True); time.sleep(1); return text.replace('moveToTrash=false', 'moveToTrash=true')\n"
+            "status.update_config(change); print('released', flush=True); time.sleep(30)\n")
+    helper = subprocess.Popen([sys.executable, "-c", code, str(Path(status.__file__).parent)], stdout=subprocess.PIPE, text=True,
+                              env={**os.environ, "HOME": str(self.home)})
+    self.addCleanup(helper.kill)
+    self.assertEqual(helper.stdout.readline(), "locked\n")
+    self.assertTrue(self.lock.exists())
+    helper.terminate()
+    self.assertEqual(helper.wait(10), -signal.SIGTERM)
+    # It ended on leaving the lock: after the file was replaced, before anything else.
+    self.assertEqual(helper.stdout.read(), "")
+    helper.stdout.close()
+    self.assertIn("moveToTrash=true", self.config.read_text())
+    self.assertEqual(self.leftovers(), [])
 
 
 class StateTest(HomeTest):
@@ -292,20 +661,19 @@ class FolioTest(HomeTest):
 class FolioMenuTest(unittest.TestCase):
   """Runs the Folio command against a stand-in for the client's socket."""
 
-  def run_menu(self, target, paths, offered, on_command=None, **extra):
+  MENU = Path(status.__file__).resolve().parent / "folio" / "menu"
+
+  def run_menu(self, target, paths, offered, on_command=None, state="OK", delay=0, **extra):
     received = []
+    finished = threading.Event()
     with tempfile.TemporaryDirectory() as runtime:
       os.mkdir(f"{runtime}/Nextcloud")
       with socket.socket(socket.AF_UNIX) as listener:
         listener.bind(f"{runtime}/Nextcloud/socket")
         listener.listen()
-        listener.settimeout(5)
+        listener.settimeout(0.1)
 
-        def serve():
-          try:
-            connection, _ = listener.accept()
-          except OSError:
-            return
+        def answer(connection):
           with connection, connection.makefile() as stream:
             for line in stream:
               received.append(line.rstrip("\n"))
@@ -315,20 +683,36 @@ class FolioMenuTest(unittest.TestCase):
               elif line.startswith("VERSION"):
                 connection.sendall(b"VERSION:1:1.1\n")
               elif line.startswith("RETRIEVE_FILE_STATUS"):
-                connection.sendall(f"STATUS:OK:{line.rstrip().split(':', 1)[1]}\n".encode())
+                time.sleep(delay)
+                try:
+                  connection.sendall(f"STATUS:{state}:{line.rstrip().split(':', 1)[1]}\n".encode())
+                except OSError:
+                  pass  # The menu stopped waiting for this answer.
               elif on_command:
                 on_command(line.rstrip("\n"))
 
+        def serve():
+          # The menu asks for a file's state on a connection of its own each time.
+          answering = []
+          while not finished.is_set():
+            try:
+              connection, _ = listener.accept()
+            except OSError:
+              continue
+            answering.append(threading.Thread(target=answer, args=(connection,)))
+            answering[-1].start()
+          for thread in answering:
+            thread.join()
+
         thread = threading.Thread(target=serve)
         thread.start()
-        menu = Path(status.__file__).resolve().parent / "folio" / "menu"
-        done = subprocess.run([str(menu), "run", *paths], capture_output=True, text=True,
-                              env={"XDG_RUNTIME_DIR": runtime, "FOLIO_TARGET": target, "PATH": "/usr/bin", **extra})
-        if not received:
-          # Refused before connecting: release the waiting accept().
-          with socket.socket(socket.AF_UNIX) as waker:
-            waker.connect(f"{runtime}/Nextcloud/socket")
-        thread.join()
+        try:
+          # A menu that never ends fails here instead of hanging the tests.
+          done = subprocess.run([str(self.MENU), "run", *paths], capture_output=True, text=True, timeout=30,
+                                env={"XDG_RUNTIME_DIR": runtime, "FOLIO_TARGET": target, "PATH": "/usr/bin", **extra})
+        finally:
+          finished.set()
+          thread.join()
     return done.returncode, json.loads(done.stdout), [line for line in received if not line.startswith(("GET_", "VERSION"))]
 
   def test_sends_what_is_offered(self):
@@ -336,7 +720,7 @@ class FolioMenuTest(unittest.TestCase):
     self.assertEqual(self.run_menu("open", ["/a"], {"OPEN_PRIVATE_LINK": ""})[2], ["OPEN_PRIVATE_LINK:/a"])
     self.assertEqual(self.run_menu("lock", ["/a"], {"UNLOCK_FILE": ""})[2], ["UNLOCK_FILE:/a"])
 
-  def download(self, on_command=None, online_only=True, count=1):
+  def download(self, on_command=None, online_only=True, count=1, state="OK", delay=0, **limits):
     """Run Download and Open on a file, with a stand-in for xdg-open. Returns the reply and what was opened."""
     with tempfile.TemporaryDirectory(dir=Path.home() if os.access(Path.home(), os.W_OK) else None) as folder:
       path, opened = Path(folder, "a b.txt"), Path(folder, "opened")
@@ -351,7 +735,8 @@ class FolioMenuTest(unittest.TestCase):
       for tool in ("python3", "cat", "mv"):
         os.symlink(f"/usr/bin/{tool}", Path(folder, tool))
       result = self.run_menu("download", [str(path)] * count, {"MAKE_AVAILABLE_LOCALLY": ""},
-                             on_command and (lambda line: on_command(path)), PATH=folder, NEXTCLOUD_MENU_IDLE_LIMIT="0.5")
+                             on_command and (lambda line: on_command(path)), state, delay, PATH=folder,
+                             **{"NEXTCLOUD_MENU_IDLE_LIMIT": "0.5", **limits})
       deadline = time.monotonic() + (3 if result[0] == 0 else 0)
       while not opened.exists() and time.monotonic() < deadline:
         time.sleep(0.02)
@@ -376,6 +761,111 @@ class FolioMenuTest(unittest.TestCase):
     self.assertEqual((code, opened), (1, None))
     self.assertIn("connected", reply["error"])
     self.assertEqual(self.download(count=2)[::3], (1, None))
+
+  def asked_for_state(self, sent):
+    return len([line for line in sent if line.startswith("RETRIEVE_FILE_STATUS")])
+
+  def test_a_download_that_stays_busy_ends_too(self):
+    # The client keeps calling the file in progress, so only the limit on the whole wait can end this.
+    started = time.monotonic()
+    code, reply, sent, opened = self.download(state="SYNC", NEXTCLOUD_MENU_IDLE_LIMIT="2.5", NEXTCLOUD_MENU_TOTAL_LIMIT="3")
+    self.assertEqual((code, opened), (1, None))
+    self.assertIn("still downloading", reply["error"])
+    self.assertGreaterEqual(self.asked_for_state(sent), 1)
+    self.assertLess(time.monotonic() - started, 10)
+
+  def test_an_answer_that_comes_too_late_for_the_limit_is_not_a_stopped_client(self):
+    # The second question goes out with half a second left, and the answer takes longer.
+    code, reply, sent, opened = self.download(state="SYNC", delay=0.8, NEXTCLOUD_MENU_IDLE_LIMIT="2.5", NEXTCLOUD_MENU_TOTAL_LIMIT="2.5")
+    self.assertEqual((code, opened), (1, None))
+    self.assertIn("still downloading", reply["error"])
+    self.assertGreaterEqual(self.asked_for_state(sent), 1)
+
+  def test_a_busy_download_outlasts_the_idle_limit(self):
+    def arrive(path):
+      time.sleep(3.5)
+      path.with_suffix(".new").write_text("contents")
+      path.with_suffix(".new").replace(path)
+
+    def fetch(path):
+      # In the background, so the stand-in keeps answering meanwhile.
+      threading.Thread(target=arrive, args=(path,)).start()
+
+    code, _, sent, opened = self.download(fetch, state="SYNC", NEXTCLOUD_MENU_IDLE_LIMIT="2.5")
+    self.assertEqual((code, opened), (0, "contents"))
+    self.assertGreaterEqual(self.asked_for_state(sent), 1)
+
+  def load_menu(self, **environment):
+    with mock.patch.dict(os.environ, environment):
+      loader = importlib.machinery.SourceFileLoader("folio_menu", str(self.MENU))
+      menu = importlib.util.module_from_spec(importlib.util.spec_from_loader("folio_menu", loader))
+      loader.exec_module(menu)
+    return menu
+
+  def test_a_client_too_busy_to_take_the_question_is_not_a_stopped_client(self):
+    menu = self.load_menu()
+    with mock.patch.object(menu, "Client", side_effect=TimeoutError):
+      self.assertRaises(menu.Slow, menu.file_status, "/a", 1)
+    with tempfile.TemporaryDirectory() as runtime, mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime}):
+      os.mkdir(os.path.join(runtime, "Nextcloud"))
+      server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+      self.addCleanup(server.close)
+      server.bind(os.path.join(runtime, "Nextcloud", "socket"))
+      server.listen(0)
+      # It takes no connection. The first question waits in its queue, which then is full.
+      for _ in range(3):
+        self.assertRaises(menu.Slow, menu.file_status, "/a", 0.2)
+      # One that is gone still is gone.
+      server.close()
+      self.assertRaises(ConnectionRefusedError, menu.file_status, "/a", 0.2)
+    # One that took the question and does not answer in time is slow whatever was asked.
+    client = menu.Client.__new__(menu.Client)
+    client.socket, other = socket.socketpair()
+    self.addCleanup(other.close)
+    self.addCleanup(client.close)
+    client.deadline, client.buffer = time.monotonic() + 0.2, b""
+    self.assertRaises(menu.Slow, next, client.lines())
+
+  def test_no_question_waits_longer_than_the_time_left(self):
+    menu = self.load_menu()
+    asked = []
+
+    class Offers:
+      def __init__(self, timeout):
+        pass
+
+      def menu(self, path):
+        return {"MAKE_AVAILABLE_LOCALLY": (True, "")}
+
+      def send(self, *arguments):
+        pass
+
+      settle = close = lambda self: None
+
+    def state(path, timeout):
+      asked.append(timeout)
+      return "SYNC"
+
+    started = time.monotonic()
+    # The file arrives after six seconds, so this ends even when the limit does not work.
+    with mock.patch.multiple(menu, Client=Offers, file_status=state, online_only=lambda path: time.monotonic() - started < 6,
+                             TOTAL_LIMIT=3, IDLE_LIMIT=30):
+      with self.assertRaises(menu.Failure) as failure:
+        menu.download("/a")
+    self.assertIn("still downloading", str(failure.exception))
+    self.assertTrue(asked)
+    self.assertLessEqual(max(asked), 2.1)
+
+  def test_the_environment_can_only_shorten_the_limits(self):
+    def limits(**environment):
+      menu = self.load_menu(**environment)
+      return menu.IDLE_LIMIT, menu.TOTAL_LIMIT
+
+    self.assertEqual(limits(), (30, 600))
+    for value in ("inf", "nan", "1e9", "600.5", "0", "-1", "soon", ""):
+      with self.subTest(value=value):
+        self.assertEqual(limits(NEXTCLOUD_MENU_IDLE_LIMIT=value, NEXTCLOUD_MENU_TOTAL_LIMIT=value), (30, 600))
+    self.assertEqual(limits(NEXTCLOUD_MENU_IDLE_LIMIT="2", NEXTCLOUD_MENU_TOTAL_LIMIT="45"), (2, 45))
 
   def test_refuses_the_rest(self):
     for target, paths, offered in (("free", ["/a"], {"MAKE_ONLINE_ONLY": "d"}), ("share", ["/a"], {}),

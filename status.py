@@ -1,5 +1,7 @@
 import base64
+import contextlib
 import datetime
+import fcntl
 import heapq
 import json
 import math
@@ -74,8 +76,8 @@ def plain(value, limit=300):
   return text.translate({ord("<"): "\u2039", ord(">"): "\u203a", ord("&"): "\uff06"})[:limit]
 
 
-def read_bounded(path, limit, dir_fd=None):
-  """Read a regular file owned by this user through a single descriptor."""
+def read_file(path, limit, dir_fd=None):
+  """Read a regular file owned by this user through a single descriptor: (bytes, stat)."""
   descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
   with os.fdopen(descriptor, "rb") as stream:
     info = os.fstat(descriptor)
@@ -84,11 +86,24 @@ def read_bounded(path, limit, dir_fd=None):
     data = stream.read(limit + 1)
   if len(data) > limit:
     raise OSError("file is too large")
-  return data
+  return data, info
 
 
-def write_atomic(name, data, dir_fd, mode=0o600):
-  """Replace a file in an open directory without following or truncating anything."""
+def read_bounded(path, limit, dir_fd=None):
+  return read_file(path, limit, dir_fd)[0]
+
+
+def same_file(one, other):
+  return (one.st_dev, one.st_ino) == (other.st_dev, other.st_ino)
+
+
+def write_atomic(name, data, dir_fd, mode=0o600, unchanged=None):
+  """Replace a file in an open directory without following or truncating anything.
+
+  unchanged, when given, is asked once the new file is complete, right before
+  it takes the old one's place. On False the old file stays and this returns
+  False.
+  """
   temporary = f".{name}.{secrets.token_hex(8)}.tmp"
   descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dir_fd)
   try:
@@ -97,8 +112,12 @@ def write_atomic(name, data, dir_fd, mode=0o600):
       stream.write(data)
       stream.flush()
       os.fsync(descriptor)
+    if unchanged is not None and not unchanged():
+      os.unlink(temporary, dir_fd=dir_fd)
+      return False
     os.rename(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
     os.fsync(dir_fd)
+    return True
   except BaseException:
     try:
       os.unlink(temporary, dir_fd=dir_fd)
@@ -162,6 +181,18 @@ def write_state(name, value):
 
 
 CONFIG_PATH = Path.home() / ".config" / "Nextcloud" / "nextcloud.cfg"
+# The client holds its lock for the few milliseconds a save takes.
+CONFIG_LOCK_SECONDS = 3
+# How often a change is made again because the file changed meanwhile.
+CONFIG_ATTEMPTS = 3
+# Qt's own figure: a lock file older than this counts as left over.
+LOCK_STALE_SECONDS = 30
+# What ending the helper is held back from while it has the lock.
+LOCK_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
+class ConfigError(Exception):
+  """Why the client configuration was left as it was, in words for the panel."""
 
 
 def read_config_text():
@@ -170,14 +201,248 @@ def read_config_text():
   return read_bounded(os.path.realpath(CONFIG_PATH), MAX_CONFIG_BYTES).decode("utf-8")
 
 
-def write_config_text(text):
-  target = Path(os.path.realpath(CONFIG_PATH))
-  directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+@contextlib.contextmanager
+def open_directory(path):
+  descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
   try:
-    mode = stat.S_IMODE(os.stat(target.name, dir_fd=directory, follow_symlinks=False).st_mode)
-    write_atomic(target.name, text.encode("utf-8"), directory, mode & 0o666)
+    yield descriptor
   finally:
-    os.close(directory)
+    os.close(descriptor)
+
+
+def boot_id():
+  try:
+    with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as stream:
+      return stream.read(36)
+  except (OSError, ValueError):
+    return ""
+
+
+def machine_id():
+  try:
+    with open("/etc/machine-id", encoding="ascii") as stream:
+      return stream.read(32)
+  except (OSError, ValueError):
+    return ""
+
+
+def lock_owner():
+  """What Qt records in a lock file: process, program, host, host id and boot id.
+
+  The host id stays empty, which makes Qt go by the host name. With these, Qt
+  sees at once that a lock is left over when this process is gone.
+  """
+  try:
+    program = os.path.basename(os.readlink("/proc/self/exe"))
+  except OSError:
+    program = ""
+  return f"{os.getpid()}\n{program}\n{os.uname().nodename}\n\n{boot_id()}\n".encode("utf-8")
+
+
+def still_named(descriptor, name, directory):
+  """True while the name leads to the very file behind the descriptor."""
+  try:
+    return same_file(os.fstat(descriptor), os.stat(name, dir_fd=directory, follow_symlinks=False))
+  except OSError:
+    return False
+
+
+def release_config_lock(descriptor, name, directory):
+  """Remove the lock file, if it still is the one created here, and let go of it."""
+  try:
+    if still_named(descriptor, name, directory):
+      os.unlink(name, dir_fd=directory)
+  except OSError:
+    pass
+  finally:
+    os.close(descriptor)
+
+
+def try_config_lock(name, directory, owner):
+  """One attempt at the lock: its descriptor, or None while someone else has it."""
+  try:
+    descriptor = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=directory)
+  except FileExistsError:
+    return None
+  try:
+    try:
+      fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+      # Qt is clearing away what it took for a leftover lock. The file is theirs now.
+      os.close(descriptor)
+      return None
+    except OSError:
+      pass  # No flock on this file system. Qt then takes the file alone for the lock, and so does this.
+    os.write(descriptor, owner)
+    # As Qt does: the lock only counts if the name still leads to this file.
+    if still_named(descriptor, name, directory):
+      return descriptor
+    os.close(descriptor)
+    return None
+  except BaseException:
+    release_config_lock(descriptor, name, directory)
+    raise
+
+
+def lock_is_leftover(descriptor):
+  """Qt's test for a lock whose owner is gone, a little stricter.
+
+  Left over is a lock older than 30 seconds, or one recorded by a process on
+  this host that a reboot or its own end has taken away. A lock that is still
+  held never gets past the flock that follows, whatever it records.
+  """
+  if abs(time.time() - os.fstat(descriptor).st_mtime) > LOCK_STALE_SECONDS:
+    return True
+  fields = os.pread(descriptor, 1024, 0).decode("utf-8", "replace").split("\n") + [""] * 5
+  process, _, host, host_id, boot = fields[:5]
+  if not (process.isascii() and process.isdigit() and len(process) < 8 and int(process) > 0):
+    return False
+  if host != os.uname().nodename or (host_id and host_id != machine_id()):
+    return False
+  if boot and boot_id() and boot != boot_id():
+    return True
+  try:
+    os.kill(int(process), 0)
+  except ProcessLookupError:
+    return True
+  except OSError:
+    pass
+  return False
+
+
+def leftover_lock(name, directory, remove=False):
+  """True if the lock's owner is gone. With remove: True once it is cleared away."""
+  descriptor = os.open(name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory)
+  try:
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or not lock_is_leftover(descriptor):
+      return False
+    if remove:
+      # Whoever holds the lock holds this too. Getting it proves nobody does.
+      # Where the file system has no flock there is no such proof, and the
+      # lock stays: stricter than Qt, which clears it then.
+      fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+      if not still_named(descriptor, name, directory):
+        return False
+      os.unlink(name, dir_fd=directory)
+    return True
+  finally:
+    os.close(descriptor)
+
+
+def clear_leftover_lock(name, directory, owner, further=2):
+  """Remove a lock whose owner is gone, the way Qt does. True when the way is free."""
+  try:
+    if not leftover_lock(name, directory):
+      return False
+    # Qt lets one process at a time clear a lock away, by a lock of its own on
+    # the clearing, and looks again once it has that. Without it, whoever
+    # comes second removes the lock that has been taken in the meantime. That
+    # lock can be left over too, and is then cleared in the same way.
+    guard_name = name + ".rmlock"
+    guard = try_config_lock(guard_name, directory, owner)
+    if guard is None and further and clear_leftover_lock(guard_name, directory, owner, further - 1):
+      guard = try_config_lock(guard_name, directory, owner)
+    if guard is None:
+      return False
+    try:
+      return leftover_lock(name, directory, remove=True)
+    finally:
+      release_config_lock(guard, guard_name, directory)
+  except FileNotFoundError:
+    return True
+  except OSError:
+    return False
+
+
+@contextlib.contextmanager
+def config_lock(directory):
+  """Hold the lock the client takes before it saves its configuration.
+
+  The client saves through Qt's QSettings: it creates nextcloud.cfg.lock,
+  locks it, reads the file again if it changed and only then replaces it.
+  Taking that lock the same way (QLockFile: create it exclusively, flock it,
+  record the owner) makes the client wait here instead of saving in between.
+  A lock that someone holds is waited for and never taken away. One whose
+  owner is gone by Qt's rule is cleared the way Qt clears it, with the flock
+  as the proof that nobody holds it.
+  """
+  name = CONFIG_PATH.name + ".lock"
+  owner = lock_owner()
+  deadline = time.monotonic() + CONFIG_LOCK_SECONDS
+  while True:
+    # Being ended has to wait for the few milliseconds from here to the
+    # release, so neither a lock nor a temporary file is left behind. Nothing
+    # in between looks further than the configuration's own folder.
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, LOCK_SIGNALS)
+    descriptor, cleared = None, False
+    try:
+      descriptor = try_config_lock(name, directory, owner)
+      if descriptor is None:
+        cleared = clear_leftover_lock(name, directory, owner)
+    finally:
+      if descriptor is None:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+    if descriptor is not None:
+      break
+    if time.monotonic() >= deadline:
+      raise ConfigError("The Nextcloud settings are locked right now. Try again in a moment.")
+    if not cleared:
+      time.sleep(0.05)
+  try:
+    yield
+  finally:
+    release_config_lock(descriptor, name, directory)
+    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
+
+def update_config(change):
+  """Rewrite the client configuration as change(text) without undoing the client's saves.
+
+  The client's own lock is held meanwhile, so the client cannot save in
+  between. For anyone who writes the file without that lock, it is read once
+  more right before it is replaced: it has to be the very file, with the very
+  bytes, that change() was given, and still the one the client's path leads
+  to. Otherwise the change is made again on what is there now. change()
+  raises ConfigError when it does not apply.
+  """
+  with open_directory(CONFIG_PATH.parent) as lock_directory, config_lock(lock_directory):
+    for _ in range(CONFIG_ATTEMPTS):
+      # The file itself may be a symlink into someone's dotfiles. It is
+      # resolved here, under the lock, and then read, compared and replaced
+      # through one open directory.
+      target = Path(os.path.realpath(CONFIG_PATH))
+      with open_directory(target.parent) as directory:
+        before, info = read_file(target.name, MAX_CONFIG_BYTES, dir_fd=directory)
+        data = change(before.decode("utf-8")).encode("utf-8")
+        if data == before:
+          return
+        # Qt tells a changed file by its size and its time of writing, which
+        # the kernel keeps in steps of a few milliseconds. Keep clear of the
+        # step of the last save, or an edit of the same length goes unseen.
+        time.sleep(max(0.0, min(0.02, 0.02 - (time.time() - info.st_mtime))))
+
+        def unchanged():
+          try:
+            now, now_info = read_file(target.name, MAX_CONFIG_BYTES, dir_fd=directory)
+            return now == before and same_file(now_info, info) and same_file(os.stat(CONFIG_PATH), now_info)
+          except OSError:
+            return False
+
+        if write_atomic(target.name, data, directory, stat.S_IMODE(info.st_mode) & 0o666, unchanged):
+          return
+  raise ConfigError("The Nextcloud configuration keeps changing. Try again in a moment.")
+
+
+def change_config(change):
+  """update_config() for the panel: (ok, message)."""
+  try:
+    update_config(change)
+  except ConfigError as error:
+    return False, str(error)
+  except (OSError, UnicodeDecodeError):
+    return False, "Could not update the Nextcloud configuration"
+  return True, ""
 
 
 def config_value(raw):
@@ -196,12 +461,8 @@ def config_value(raw):
   return re.sub(r"\\(x[0-9a-fA-F]{1,4}|.)", unescape, text)
 
 
-def read_config():
-  """The client configuration as {section: {key: value}}, keys in original case."""
-  try:
-    text = read_config_text()
-  except (OSError, UnicodeDecodeError):
-    return {}
+def parse_config(text):
+  """Client configuration text as {section: {key: value}}, keys in original case."""
   sections = {}
   current = None
   for line in text.splitlines():
@@ -212,6 +473,13 @@ def read_config():
       key, value = stripped.split("=", 1)
       current[key.strip()] = config_value(value)
   return sections
+
+
+def read_config():
+  try:
+    return parse_config(read_config_text())
+  except (OSError, UnicodeDecodeError):
+    return {}
 
 
 def find_menu_item(service, menu_path, label):
@@ -317,8 +585,9 @@ def read_client_settings():
 def set_client_setting(key, value):
   """Write one whitelisted key into [General].
 
-  The client merges external changes instead of overwriting them, so this is
-  safe while it runs; settings read only at start-up need a restart to apply.
+  The client reads the file again before every save and keeps what it finds,
+  so the setting survives while it runs; settings it reads only at start-up
+  need a restart to apply.
   """
   kind = CLIENT_SETTINGS.get(key)
   if kind is None:
@@ -335,37 +604,32 @@ def set_client_setting(key, value):
     if not 0 <= number <= 1000000:
       return False, "Value out of range"
     text = str(number)
-  try:
-    lines = read_config_text().splitlines()
-  except (OSError, UnicodeDecodeError):
-    return False, "Could not read the Nextcloud configuration"
-  section = ""
-  replaced = False
-  output = []
-  for line in lines:
-    stripped = line.strip()
-    if stripped.startswith("[") and stripped.endswith("]"):
-      if section == "General" and not replaced:
+
+  def change(content):
+    section = ""
+    replaced = False
+    output = []
+    for line in content.splitlines():
+      stripped = line.strip()
+      if stripped.startswith("[") and stripped.endswith("]"):
+        if section == "General" and not replaced:
+          output.append(key + "=" + text)
+          replaced = True
+        section = stripped[1:-1]
+      elif section == "General" and stripped.split("=", 1)[0].strip() == key:
+        if replaced:
+          continue
         output.append(key + "=" + text)
         replaced = True
-      section = stripped[1:-1]
-    elif section == "General" and stripped.split("=", 1)[0].strip() == key:
-      if replaced:
         continue
+      output.append(line)
+    if not replaced:
+      if section != "General":
+        raise ConfigError("Could not find the General section")
       output.append(key + "=" + text)
-      replaced = True
-      continue
-    output.append(line)
-  if not replaced:
-    if section == "General":
-      output.append(key + "=" + text)
-    else:
-      return False, "Could not find the General section"
-  try:
-    write_config_text("\n".join(output) + "\n")
-  except OSError:
-    return False, "Could not update the Nextcloud configuration"
-  return True, ""
+    return "\n".join(output) + "\n"
+
+  return change_config(change)
 
 
 def launch_detached(command):
@@ -403,35 +667,32 @@ def set_virtual_files(enabled):
       time.sleep(0.5)
     else:
       return False, "Nextcloud Desktop did not stop"
-  # Read only now: the client writes its own changes while it quits.
-  vfs_key = read_account().get("vfsKey", "")
-  try:
-    original = read_config_text()
-  except (OSError, UnicodeDecodeError):
-    original = ""
   mode = "xattr" if enabled else "off"
-  lines = []
-  seen_vfs = False
-  for line in original.splitlines():
-    if vfs_key and line.split("=", 1)[0].strip() == vfs_key:
-      lines.append(vfs_key + "=" + mode)
-      seen_vfs = True
-    elif line.startswith("isVfsEnabled="):
-      lines.append("isVfsEnabled=" + ("true" if enabled else "false"))
-    else:
-      lines.append(line)
-  error = ""
-  if not seen_vfs:
-    error = "Could not find the sync folder in the Nextcloud configuration"
-  else:
-    try:
-      write_config_text("\n".join(lines) + "\n")
-    except OSError:
-      error = "Could not update the Nextcloud configuration"
+  # Looked up only now: the client writes its own changes while it quits. And
+  # before the lock is taken: finding the folder looks at the sync folders,
+  # which on a network mount can take its time.
+  vfs_key = read_account().get("vfsKey", "")
+
+  def change(content):
+    lines = []
+    seen_vfs = False
+    for line in content.splitlines():
+      if vfs_key and line.split("=", 1)[0].strip() == vfs_key:
+        lines.append(vfs_key + "=" + mode)
+        seen_vfs = True
+      elif line.startswith("isVfsEnabled="):
+        lines.append("isVfsEnabled=" + ("true" if enabled else "false"))
+      else:
+        lines.append(line)
+    if not seen_vfs:
+      raise ConfigError("Could not find the sync folder in the Nextcloud configuration")
+    return "\n".join(lines) + "\n"
+
+  result = change_config(change)
   # Bring the client back even when the switch failed; it was running before.
   if was_running:
     launch_detached(["uwsm-app", "--", "nextcloud", "--background"])
-  return error == "", error
+  return result
 
 
 def client_running():
@@ -442,15 +703,15 @@ def client_running():
 FOLDER_KEY = re.compile(r"(\d+)\\(Folders|FoldersWithPlaceholders|Multifolders)\\([^\\]+)\\localPath")
 
 
-def read_account():
-  """The configured account and its main sync folder.
+def read_account(config=None):
+  """The configured account and its main sync folder, from the client configuration.
 
   Account numbers are not reused, so an account that was removed and added
   again is not number 0. The client also files folders under different groups:
   "Multifolders" with several folders, "FoldersWithPlaceholders" once virtual
   files have been used.
   """
-  config = read_config()
+  config = read_config() if config is None else config
   section = config.get("Accounts", {})
   general = config.get("General", {})
   account_ids = sorted(int(match.group(1)) for match in (re.fullmatch(r"(\d{1,9})\\url", key) for key in section)
